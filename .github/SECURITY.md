@@ -49,7 +49,7 @@ We take security vulnerabilities seriously. If you discover a security issue, pl
 ### 🔍 **Security Tools Used:**
 
 - **Static Analysis**: CodeQL, Pylint, MyPy
-- **Dependency Scanning**: Dependabot, Safety
+- **Dependency Scanning**: Dependabot, pip-audit
 - **Code Quality**: Black, isort, Flake8
 - **Testing**: Pytest with security-focused tests
 

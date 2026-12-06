@@ -141,7 +141,7 @@ pytest -q
 **Security scanning (optional but recommended)**
 ```bash
 # Check for dependency vulnerabilities
-safety check --full-report
+pip-audit
 
 # Scan for common security issues in code
 bandit -r srt_translator

@@ -132,7 +132,7 @@ mypy srt_translator/
 
 # Security scanning
 bandit -r srt_translator/
-safety check --full-report
+pip-audit
 
 ### Pre-commit Hooks
 
@@ -148,7 +148,7 @@ The pre-commit hooks will automatically:
 - Format code with Ruff
 - Fix linting issues (including G/ARG/UP rules)
 - Run type checking
-- Scan for security issues (Bandit + Safety)
+- Scan for security issues (Bandit)
 - Ensure consistent code quality across all commits
 
 ## Evaluation System Guardrails
