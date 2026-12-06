@@ -13,6 +13,26 @@ from typing import Any
 
 PH_RE = re.compile(r"__DNT_TERM_(\d+)__")
 
+# Unicode-tolerant marker pattern (moved here from the removed SRTFixer): ASCII or
+# full-width underscores, optional zero-width characters around the DNT/TERM join,
+# and any Unicode digits (e.g. full-width) in the index. Group "idx" is the index.
+_UNDERSCORE_CLASS = r"[_\uFF3F]"
+_ZERO_WIDTH_CLASS = r"[\u200B\u200C\u200D\uFEFF]"
+LOOSE_PH_RE = re.compile(
+    _UNDERSCORE_CLASS
+    + "{2}DNT"
+    + _ZERO_WIDTH_CLASS
+    + "*"
+    + _UNDERSCORE_CLASS
+    + "?"
+    + _ZERO_WIDTH_CLASS
+    + "*TERM"
+    + _UNDERSCORE_CLASS
+    + r"(?P<idx>\d+)"
+    + _UNDERSCORE_CLASS
+    + "{2}"
+)
+
 # Exact replies (after trimming, case-insensitive) that mean the model produced no
 # translation. Add entries only with evidence and a test.
 SENTINELS = frozenset({"(none)"})

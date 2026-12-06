@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-# Public, stable placeholder regex — Fixer depends on this exact shape.
+# Public, stable placeholder regex — the integrity checks depend on this exact shape.
 PH_RE = re.compile(r"__DNT_TERM_(\d+)__", re.UNICODE)
 
 
@@ -72,7 +72,7 @@ class TermHandler:
     - apply_all(): replaces termbase terms with their target strings, then DNT terms
       with placeholders (term -> __DNT_TERM_i__), before translation.
     - restore_all(): restores DNT placeholders after translation.
-    - Exposes `placeholder_regex` so other modules (Fixer/logs) can detect them.
+    - Exposes `placeholder_regex` so other modules (integrity checks/logs) can detect them.
     The prompt glossary is built separately (translator.build_termbase_block).
     """
 
@@ -114,7 +114,7 @@ class TermHandler:
             len(self.termbase),
         )
 
-    # Expose for Fixer & logs
+    # Expose for integrity checks & logs
     @property
     def placeholder_regex(self) -> re.Pattern:
         return PH_RE

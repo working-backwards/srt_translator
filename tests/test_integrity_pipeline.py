@@ -134,13 +134,15 @@ def test_clean_run_writes_empty_list(tmp_path):
     assert json.loads(Path(summary["needs_review_path"]).read_text(encoding="utf-8"))["items"] == []
 
 
-def test_fixer_change_after_write_is_flagged(tmp_path):
+def test_leftover_marker_in_saved_file_is_flagged_and_kept(tmp_path):
     leftover = SRC.replace("Hello Acme", "Hola __DNT_TERM_0__")
     with patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(leftover, [])):
         summary = _run(_config(tmp_path))
     data = json.loads(Path(summary["needs_review_path"]).read_text(encoding="utf-8"))
-    assert {(i["cue_id"], i["reason"]) for i in data["items"]} == {(1, "changed_after_write")}
+    assert {(i["cue_id"], i["reason"]) for i in data["items"]} == {(1, "marker_left_in_output")}
     assert summary["successful_languages"][0]["status"] == "needs_review"
+    saved = Path(summary["batch_directory"]) / "es" / "input - ES.srt"
+    assert saved.read_text(encoding="utf-8") == leftover  # nothing rewrites the delivered file
 
 
 def test_review_list_write_failure_is_reported(tmp_path):

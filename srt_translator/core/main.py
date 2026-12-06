@@ -16,7 +16,6 @@ from srt_translator import __version__
 from srt_translator.core.config.language_config import LanguageConfig
 from srt_translator.core.config.models import SummaryDict, TranslationConfig
 from srt_translator.core.final_check import verify_saved_file
-from srt_translator.core.translator.fixer import SRTFixer
 from srt_translator.core.translator.integrity import FileOutcome
 from srt_translator.core.translator.translator import SRTTranslator
 
@@ -392,23 +391,7 @@ def translate_srt_files(
         # Batch-level artifacts are now handled by the evaluation system
         # The core translation focuses only on translation, not artifact creation
 
-        # Run SRT fixer (post-eval, batch-wide)
-        logger.info("Running SRT fixer (post-eval, batch-wide)...")
-        try:
-            # Temporarily attach file handler to fixer's logger
-            fixer_logger = logging.getLogger("srt_translator.core.translator.fixer")
-            fixer_logger.addHandler(file_handler)
-
-            fixer = SRTFixer(log_file, batch_dir)
-            fixer.scan_and_fix_placeholders(batch_dir=Path(batch_dir), dnt_terms=config.dnt_terms, dry_run=False)
-
-            # Remove file handler from fixer's logger
-            fixer_logger.removeHandler(file_handler)
-            logger.info("SRT fixer completed successfully.")
-        except Exception as e:
-            logger.error("Failed to run SRT fixer: %s", e)
-
-        # Final check on the saved files (after any fixer activity)
+        # Final check on the saved files
         review_rows: list[dict] = []
         for lang_name, lang_code, src_path, out_path, outcome in outcomes:
             if any(e["code"] == lang_code for e in failed_languages):
