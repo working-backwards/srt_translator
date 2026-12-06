@@ -126,10 +126,10 @@ def compile_report(artifacts_dir: Path) -> Path:
     # Cues the translation run flagged for human review must never read as "ready"
     needs_review = _load_needs_review(artifacts_dir.parent)
     if needs_review["count"]:
-        flagged = {item.get("file") for item in needs_review["items"]}
+        flagged = {_posix(str(item.get("file") or "")) for item in needs_review["items"]}
         for files in file_status.values():
             for name in files:
-                if name in flagged and files[name] == "ready":
+                if _posix(name) in flagged and files[name] == "ready":
                     files[name] = "review"
         note = f"Translation completed; {needs_review['count']} cues need review. See needs_review.json."
         if decision_level == "pass":
@@ -183,6 +183,11 @@ def _load_needs_review(batch_dir: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     items = data.get("items", [])
     return {"count": len(items), "path": "needs_review.json", "items": items}
+
+
+def _posix(path: str) -> str:
+    """Normalize a path to forward slashes so Windows and POSIX keys compare equal."""
+    return path.replace("\\", "/")
 
 
 def _compute_file_status(eval_data: dict[str, Any]) -> dict[str, dict[str, str]]:

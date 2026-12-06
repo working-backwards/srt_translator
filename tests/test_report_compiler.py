@@ -366,11 +366,11 @@ def _needs_review_payload(count):
     return {"version": 1, "count": count, "items": items}
 
 
-def _write_clean_batch(tmp_path):
+def _write_clean_batch(tmp_path, file_name="es/a - ES.srt"):
     """Write a clean eval report into <tmp>/artifacts and return that folder."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    eval_report = _make_eval_report(per_language={"es": {"files": {"es/a - ES.srt": _clean_file_entry()}}})
+    eval_report = _make_eval_report(per_language={"es": {"files": {file_name: _clean_file_entry()}}})
     _write_fixtures(artifacts, eval_report, _make_ai_config())
     return artifacts
 
@@ -392,6 +392,14 @@ def test_needs_review_list_blocks_ready_verdict(tmp_path):
     assert "ready to use" not in data["one_liner"]
     assert data["needs_review"] == {"count": 2, "path": "needs_review.json"}
     assert data["file_status"]["es"]["es/a - ES.srt"] == "review"
+
+
+def test_needs_review_matches_windows_separator_file_keys(tmp_path):
+    # Eval keys use the OS separator (backslash on Windows); needs_review.json always uses "/".
+    artifacts = _write_clean_batch(tmp_path, file_name="es\\a - ES.srt")
+    (tmp_path / "needs_review.json").write_text(json.dumps(_needs_review_payload(1)), encoding="utf-8")
+    data, _ = _compile_and_load(artifacts)
+    assert data["file_status"]["es"]["es\\a - ES.srt"] == "review"
 
 
 def test_needs_review_only_downgrades_listed_files(tmp_path):
