@@ -98,8 +98,7 @@ def test_prompts_non_strict_snapshot():
         "- Do NOT improve grammar beyond what is necessary for understanding.\n"
         "- Keep translation length close to the input (no expansion).\n\n"
         "TERMINOLOGY:\n"
-        "Use these business term mappings when present (source \u2192 target). "
-        'If "(none)", ignore:\n'
+        "Use these business term mappings when present (source \u2192 target):\n"
         f"{termbase_block}\n\n"
         "DNT PLACEHOLDERS:\n"
         "- If you see placeholders like __DNT_TERM_7__, keep them EXACTLY as written.\n"
@@ -159,8 +158,7 @@ def test_prompts_strict_snapshot():
         "- Do NOT improve grammar beyond what is necessary for understanding.\n"
         "- Keep translation length close to the input (no expansion).\n\n"
         "TERMINOLOGY:\n"
-        "Use these business term mappings when present (source \u2192 target). "
-        'If "(none)", ignore:\n'
+        "Use these business term mappings when present (source \u2192 target):\n"
         f"{termbase_block}\n\n"
         "DNT PLACEHOLDERS:\n"
         "- If you see placeholders like __DNT_TERM_7__, keep them EXACTLY as written.\n"

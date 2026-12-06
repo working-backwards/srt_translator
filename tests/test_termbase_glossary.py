@@ -11,7 +11,7 @@ import pytest
 from srt_translator.core.config.language_config import LanguageConfig
 from srt_translator.core.translator.term_handler import TermHandler, ensure_flat_termbase
 from srt_translator.core.translator.translator import SRTTranslator, _is_english_code, build_termbase_block
-from srt_translator.prompts.translation import build_single_string_fallback_prompt
+from srt_translator.prompts.translation import build_single_string_fallback_prompt, build_translation_prompt
 
 # --- TermHandler restore ---------------------------------------------------------------
 
@@ -174,11 +174,43 @@ def test_translator_gates_plural_endings_on_source_language(source_lang, text, t
 
     t.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     t._translate_batch_json(src_items=[text], target_lang="fr", termbase=t.termbase, batch_ids=[1])
-    block = prompts[0].split("TERMINOLOGY:", 1)[1].split("DNT PLACEHOLDERS:", 1)[0]
+    user = prompts[0]
     if expected_line:
+        block = user.split("TERMINOLOGY:", 1)[1].split("DNT PLACEHOLDERS:", 1)[0]
         assert expected_line in block
     else:
-        assert "(none)" in block
+        assert "TERMINOLOGY:" not in user
+
+
+def _prompt(**overrides):
+    args = dict(
+        target_lang="es",
+        tone="neutral",
+        tone_hint=None,
+        termbase_block="(none)",
+        rendered_items="1) hello",
+        item_count=1,
+    )
+    args.update(overrides)
+    return build_translation_prompt(**args)[1]
+
+
+def test_empty_glossary_omits_terminology_section() -> None:
+    user = _prompt()
+    assert "TERMINOLOGY" not in user
+    assert "(none)" not in user
+
+
+def test_nonempty_glossary_keeps_terminology_section_without_none_instruction() -> None:
+    user = _prompt(termbase_block="- hello → hola")
+    assert "TERMINOLOGY:\nUse these business term mappings when present (source → target):\n- hello → hola" in user
+    assert "(none)" not in user
+
+
+def test_recovery_note_is_placed_before_input_items() -> None:
+    user = _prompt(recovery_note="A previous answer to this request was rejected:")
+    assert user.index("CORRECTION REQUIRED:") < user.index("INPUT ITEMS:")
+    assert "CORRECTION REQUIRED" not in _prompt()
 
 
 def test_glossary_never_matches_across_items() -> None:
