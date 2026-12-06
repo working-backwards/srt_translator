@@ -27,7 +27,8 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          # Pinned: "3.x" picked 3.15, where jiter (an openai dependency) has no wheel and fails to build.
+          python-version: "3.12"
 
       - name: Install docs deps via pyproject extras
         run: |
