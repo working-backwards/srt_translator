@@ -45,11 +45,18 @@ def summary_message(results: dict) -> tuple[str, str]:
     failed_languages = results.get("failed_languages", [])
     successful_languages = results.get("successful_languages", [])
     needs_review = results.get("needs_review_count", 0)
-    review_line = (
-        f"Translation completed; {needs_review} cues need review. See needs_review.json in the batch folder.\n\n"
-        if needs_review > 0
-        else ""
-    )
+    review_list_error = results.get("review_list_error")
+    if review_list_error:
+        review_line = (
+            f"{needs_review} cues need review, but the review list (needs_review.json) "
+            f"could not be written: {review_list_error}\n\n"
+        )
+    elif needs_review > 0:
+        review_line = (
+            f"Translation completed; {needs_review} cues need review. See needs_review.json in the batch folder.\n\n"
+        )
+    else:
+        review_line = ""
 
     success_codes = [item.get("code", "?") for item in successful_languages]
     success_line = (
@@ -74,6 +81,9 @@ def summary_message(results: dict) -> tuple[str, str]:
             + f"\n\nOutput so far is in '{output_directory}'."
         )
         title = "Translation Complete with Errors"
+    elif review_list_error:
+        body = f"{review_line}{success_line}\n\nOutput files are available in '{output_directory}'."
+        title = "Translation Complete — Review List Not Saved"
     elif needs_review > 0:
         body = f"{review_line}{success_line}\n\nOutput files are available in '{output_directory}'."
         title = "Translation Complete — Review Needed"

@@ -36,3 +36,18 @@ def test_summary_message_failure_with_review():
     title, body = summary_message(results)
     assert title == "Translation Complete with Errors"
     assert "2 cues need review" in body
+
+
+def test_summary_message_review_list_write_failure():
+    results = {
+        "successful_languages": [{"code": "zh-Hans", "status": "needs_review"}],
+        "failed_languages": [],
+        "needs_review_count": 8,
+        "review_list_error": "disk full",
+        "output_directory": "out",
+    }
+    title, body = summary_message(results)
+    assert title != "Translation Complete"
+    assert "disk full" in body
+    assert "could not be written" in body
+    assert "See needs_review.json" not in body

@@ -53,6 +53,7 @@ class Translator:
                 "cancelled": summary.get("cancelled", False),
                 "needs_review_count": summary.get("needs_review_count", 0),
                 "needs_review_path": summary.get("needs_review_path"),
+                "review_list_error": summary.get("review_list_error"),
             }
         except Exception as e:
             logging.error("Translation failed: %s", e)

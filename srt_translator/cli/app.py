@@ -157,7 +157,7 @@ Examples:
         return 1
     except Exception as e:
         logger.error("Configuration error: %s", e)
-        return 2
+        return 1
 
     exit_code = 0
 
