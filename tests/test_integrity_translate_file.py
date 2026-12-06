@@ -115,6 +115,26 @@ def test_clean_batch_needs_no_recovery(tmp_path):
     assert "clientes de Acme." in out.read_text(encoding="utf-8")
 
 
+def test_garbled_marker_in_right_cue_is_normalized_and_restored(tmp_path):
+    garbled = "\uff3f\uff3fDNT\uff3fTERM\uff3f\uff10\uff3f\uff3f"  # full-width __DNT_TERM_0__
+    outcome, out, calls = run_file(tmp_path, [reply("Intentamos", "llegar a", f"clientes de {garbled}.")])
+    assert outcome.status == "clean" and outcome.review_items == []
+    assert len(calls) == 1
+    text = out.read_text(encoding="utf-8")
+    assert "clientes de Acme." in text
+    assert "DNT" not in text
+
+
+def test_single_item_fallback_text_is_normalized(tmp_path):
+    t = make_translator(dnt=("Acme",))
+    t._evidence = EvidenceRecorder(tmp_path / "ev")
+    # reply, malformed-JSON diagnostic probe, plain-string fallback
+    t.client, calls = scripted_client(["not json", "probe answer", "clientes de __DNT_TERM_\uff10__"])
+    items = t._translate_batch_json(src_items=[f"Acme customers {M}"], target_lang="es", termbase={}, batch_ids=[1])
+    assert len(calls) == 3
+    assert items == [{"id": 1, "tgt": f"clientes de {M}"}]
+
+
 def test_moved_name_is_restored_where_placed_and_both_cues_flagged(tmp_path):
     moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
     outcome, out, calls = run_file(tmp_path, [moved, moved, moved])

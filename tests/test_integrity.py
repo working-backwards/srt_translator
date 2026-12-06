@@ -10,6 +10,7 @@ from srt_translator.core.translator.integrity import (
     check_markers,
     content_problem,
     describe_findings,
+    normalize_markers,
     parse_reply,
     preprocessing_conflicts,
     restore_supported,
@@ -168,3 +169,38 @@ def test_review_item_to_dict():
         "evidence": "ev.json",
         "detail": "Acme belongs to cue 41",
     }
+
+
+FW_US = "\uff3f"  # full-width low line
+ZWSP = "\u200b"
+
+
+@pytest.mark.parametrize(
+    "garbled",
+    [
+        f"{FW_US}{FW_US}DNT{FW_US}TERM{FW_US}3{FW_US}{FW_US}",  # full-width underscores
+        "__DNT_TERM_\uff13__",  # full-width digit
+        f"__DNT{ZWSP}_TERM_3__",  # zero-width space at the join
+        "__DNTTERM_3__",  # dropped join underscore
+        f"__DNT_TERM{FW_US}\uff13{FW_US}_",  # mixed
+    ],
+)
+def test_normalize_markers_makes_garbled_forms_canonical(garbled):
+    assert normalize_markers(f"Hola {garbled}, adiós.") == "Hola __DNT_TERM_3__, adiós."
+
+
+def test_normalize_markers_handles_multi_digit_full_width_index():
+    assert normalize_markers("__DNT_TERM_\uff11\uff12__") == "__DNT_TERM_12__"
+
+
+def test_normalize_markers_leaves_canonical_markers_unchanged():
+    text = "clientes de __DNT_TERM_0__ y __DNT_TERM_12__."
+    assert normalize_markers(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "Plain text.", "我们努力接触客户。", "TERM_3 and DNT TERM 3", "The TERMINAL is open.", "__TERM_3__"],
+)
+def test_normalize_markers_leaves_ordinary_text_unchanged(text):
+    assert normalize_markers(text) == text

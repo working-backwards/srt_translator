@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,6 +33,24 @@ LOOSE_PH_RE = re.compile(
     + _UNDERSCORE_CLASS
     + "{2}"
 )
+
+
+def normalize_markers(text: str) -> str:
+    """Rewrite garbled markers (anything LOOSE_PH_RE matches) as canonical __DNT_TERM_n__.
+
+    Canonical markers and all other text are left exactly as they are. Unicode
+    digits in the index (e.g. full-width) become ASCII digits.
+    """
+
+    def _sub(match: re.Match[str]) -> str:
+        found = match.group(0)
+        # PH_RE's \d also matches full-width digits, so canonical means PH_RE *and* ASCII.
+        if found.isascii() and PH_RE.fullmatch(found):
+            return found
+        idx = "".join(str(unicodedata.decimal(ch)) for ch in match.group("idx"))
+        return f"__DNT_TERM_{idx}__"
+
+    return LOOSE_PH_RE.sub(_sub, text or "")
 
 # Exact replies (after trimming, case-insensitive) that mean the model produced no
 # translation. Add entries only with evidence and a test.

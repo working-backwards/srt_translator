@@ -86,6 +86,7 @@ from srt_translator.core.translator.integrity import (
     content_problem,
     describe_findings,
     marker_counts,
+    normalize_markers,
     parse_reply,
     preprocessing_conflicts,
     restore_supported,
@@ -1041,9 +1042,12 @@ class SRTTranslator:
                         self.logger.debug("Plain-string fallback failed: %s", fallback_ex)
                     else:
                         if content_problem(fallback_txt, src_items[0]) is None:
-                            return [{"id": batch_ids[0], "tgt": fallback_txt}]
+                            return [{"id": batch_ids[0], "tgt": normalize_markers(fallback_txt)}]
             raise
 
+        # Confident fix: garbled markers (full-width underscores/digits, zero-width joins)
+        # become canonical before marker accounting, so they count as present and are restored.
+        targets = [normalize_markers(t) for t in targets]
         norm = [{"id": i, "tgt": t} for i, t in zip(batch_ids, targets, strict=True)]
         bad = []
         for i, (src, tgt) in enumerate(zip(src_items, targets, strict=True)):
