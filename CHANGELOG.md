@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Regression tests (`tests/test_api_key_audit.py`) that fail if any code path leaks the API key into log output or batch artifacts.
 
 ### Fixed
+- **A termbase entry no longer breaks a longer protected (DNT) phrase.** Termbase find-and-replace runs before DNT protection, so an entry for a word inside a DNT phrase used to rewrite it: `variation → 波动` turned the DNT book title "Understanding Variation" into "Understanding 波动". Matches inside a longer DNT term are now skipped and the DNT step protects the whole phrase. A termbase key equal to or longer than a DNT term still applies as before; an identical one is still listed in `needs_review.json` as `preprocessing_conflict`.
 - **The termbase glossary now reaches the AI.** Since August 2025 the TERMINOLOGY section of the translation instructions was always "(none)": the translator received each language's termbase in a different shape from the one the glossary builder expected, and the builder also lowercased the language code. The glossary now lists the termbase entries still present in each batch after find-and-replace (mainly plurals of English source terms, and keep-in-English entries), and the plain-string fallback gets the same list. Expect small changes in translations where these occur.
 - The translator now rejects a nested `{language: {term: translation}}` termbase at its boundary with a clear `TypeError`, instead of merging languages.
 

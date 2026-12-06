@@ -230,13 +230,27 @@ def test_strict_policy_fails_on_any_review_item(tmp_path):
         run_file(tmp_path, [moved, moved, moved], policy="STRICT")
 
 
-def test_termbase_consuming_a_protected_term_is_flagged(tmp_path):
+def test_termbase_term_inside_a_protected_term_leaves_it_protected(tmp_path):
     srt = "1\n00:00:01,000 --> 00:00:02,000\nRead Understanding Variation today.\n"
-    outcome, _, _ = run_file(
+    outcome, out, calls = run_file(
         tmp_path,
-        [reply("Lee Understanding 波动 hoy.")],
+        [reply(f"Lee {M} hoy.")],
         dnt=("Understanding Variation",),
         termbase={"variation": "波动"},
+        srt=srt,
+    )
+    assert outcome.status == "clean" and outcome.review_items == []
+    assert len(calls) == 1
+    assert "Lee Understanding Variation hoy." in out.read_text(encoding="utf-8")
+
+
+def test_termbase_entry_identical_to_a_protected_term_is_flagged(tmp_path):
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nUse ACME today.\n"
+    outcome, _, _ = run_file(
+        tmp_path,
+        [reply("Usa 艾克米 hoy.")],
+        dnt=("ACME",),
+        termbase={"ACME": "艾克米"},
         srt=srt,
     )
     assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(1, "preprocessing_conflict")]
