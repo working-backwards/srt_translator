@@ -69,8 +69,9 @@ class TermHandler:
     """
     Central place for termbase find-and-replace and DNT placeholders, for ONE language.
     - Takes that language's flat termbase {source_term: target_term}.
-    - apply_all(): replaces termbase terms with their target strings, then DNT terms
-      with placeholders (term -> __DNT_TERM_i__), before translation.
+    - apply_all(): replaces termbase terms with their target strings (never inside a
+      longer DNT term), then DNT terms with placeholders (term -> __DNT_TERM_i__),
+      before translation.
     - restore_all(): restores DNT placeholders after translation.
     - Exposes `placeholder_regex` so other modules (integrity checks/logs) can detect them.
     The prompt glossary is built separately (translator.build_termbase_block).
@@ -183,14 +184,40 @@ class TermHandler:
     def apply_termbase(self, text: str) -> str:
         """
         Replace termbase keys in source text before translation.
+
+        A key found inside a longer protected (DNT) term is left alone, so the DNT step can
+        protect the whole term: "variation" -> "波动" must not turn the title
+        "Understanding Variation" into "Understanding 波动". A key equal to or longer than
+        a protected term still applies, as before.
         """
         if not text:
             return text
 
         out = text
         for pat, replacement in self.termbase_patterns:
-            out = pat.sub(replacement, out)
+            if pat.search(out):
+                out = self._sub_outside_protected(pat, replacement, out)
         return out
+
+    def _sub_outside_protected(self, pat: re.Pattern, replacement: str, text: str) -> str:
+        protected = self._protected_spans(text)
+
+        def _replace(m: re.Match) -> str:
+            start, end = m.span()
+            for p_start, p_end in protected:
+                if p_start <= start and end <= p_end and (p_end - p_start) > (end - start):
+                    return m.group(0)
+            return replacement
+
+        return pat.sub(_replace, text)
+
+    def _protected_spans(self, text: str) -> list[tuple[int, int]]:
+        """Spans of DNT term occurrences in `text`, matched as apply_dnt_placeholders does."""
+        spans: list[tuple[int, int]] = []
+        for pat, term, _ph in self.dnt_patterns:
+            if term in text:
+                spans.extend(m.span() for m in pat.finditer(text))
+        return spans
 
     def apply_all(self, text: str) -> str:
         """Apply termbase substitutions then DNT placeholders (correct order)."""

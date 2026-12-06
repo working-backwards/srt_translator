@@ -23,6 +23,21 @@ def test_restore_all_restores_dnt_and_leaves_english_terms_alone() -> None:
     assert th.restore_all("__DNT_TERM_0__ share price") == "FastTrack share price"
 
 
+def test_termbase_does_not_rewrite_inside_a_longer_protected_term() -> None:
+    th = TermHandler(dnt_terms=["Understanding Variation"], termbase={"variation": "波动"})
+    assert th.apply_all("His book, Understanding Variation, explains it.") == "His book, __DNT_TERM_0__, explains it."
+
+
+def test_termbase_still_applies_outside_a_protected_term_in_the_same_cue() -> None:
+    th = TermHandler(dnt_terms=["Understanding Variation"], termbase={"variation": "波动"})
+    assert th.apply_all("Reduce variation, as Understanding Variation says.") == "Reduce 波动, as __DNT_TERM_0__ says."
+
+
+def test_termbase_key_that_contains_a_protected_term_still_wins() -> None:
+    th = TermHandler(dnt_terms=["Acme"], termbase={"Acme Cloud Services": "艾克米云服务"})
+    assert th.apply_all("We use Acme Cloud Services and Acme.") == "We use 艾克米云服务 and __DNT_TERM_0__."
+
+
 def test_restore_termbase_is_gone() -> None:
     assert not hasattr(TermHandler, "restore_termbase")
 
