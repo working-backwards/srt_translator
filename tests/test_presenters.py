@@ -170,3 +170,26 @@ class TestPresenters:
 
         with pytest.raises(ValueError, match="missing required keys"):
             build_eval_md(report_path)
+
+
+@pytest.mark.parametrize("builder,suffix", [(build_eval_md, "md"), (build_eval_html, "html")])
+def test_needs_review_replaces_ready_to_use_text(tmp_path, builder, suffix):
+    report = _ok_report()
+    report["decision"] = "review"
+    report["one_liner"] = "Translation completed; 3 cues need review. See needs_review.json."
+    report["needs_review"] = {"count": 3, "path": "needs_review.json"}
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    out = builder(report_path, tmp_path / f"out.{suffix}").read_text(encoding="utf-8")
+    assert "Translation completed; 3 cues need review. See needs_review.json." in out
+    assert "ready to use" not in out
+
+
+@pytest.mark.parametrize("builder,suffix", [(build_eval_md, "md"), (build_eval_html, "html")])
+def test_zero_needs_review_keeps_ready_text(tmp_path, builder, suffix):
+    report = _ok_report()
+    report["needs_review"] = {"count": 0, "path": None}
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    out = builder(report_path, tmp_path / f"out.{suffix}").read_text(encoding="utf-8")
+    assert "ready to use" in out

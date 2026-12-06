@@ -123,6 +123,21 @@ def compile_report(artifacts_dir: Path) -> Path:
     # Compute file status (per-file READY/REVIEW/BLOCKED)
     file_status = _compute_file_status(eval_data)
 
+    # Cues the translation run flagged for human review must never read as "ready"
+    needs_review = _load_needs_review(artifacts_dir.parent)
+    if needs_review["count"]:
+        flagged = {item.get("file") for item in needs_review["items"]}
+        for files in file_status.values():
+            for name in files:
+                if name in flagged and files[name] == "ready":
+                    files[name] = "review"
+        note = f"Translation completed; {needs_review['count']} cues need review. See needs_review.json."
+        if decision_level == "pass":
+            decision_level = "review"
+            one_liner = note
+        else:
+            one_liner = f"{one_liner} {note}"
+
     # Extract lexicons
     lexicons = _extract_lexicons(ai_data)
 
@@ -145,6 +160,7 @@ def compile_report(artifacts_dir: Path) -> Path:
             "by_type": _compute_per_type_counts(eval_data),
         },
         "lexicons": lexicons,
+        "needs_review": {"count": needs_review["count"], "path": needs_review["path"]},
     }
 
     # Enforce invariants (fail fast)
@@ -157,6 +173,16 @@ def compile_report(artifacts_dir: Path) -> Path:
 
     logger.info("Compiled report.json: %s", output_path)
     return output_path
+
+
+def _load_needs_review(batch_dir: Path) -> dict[str, Any]:
+    """Load <batch_dir>/needs_review.json; a malformed file raises rather than reading as clean."""
+    path = batch_dir / "needs_review.json"
+    if not path.exists():
+        return {"count": 0, "path": None, "items": []}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    items = data.get("items", [])
+    return {"count": len(items), "path": "needs_review.json", "items": items}
 
 
 def _compute_file_status(eval_data: dict[str, Any]) -> dict[str, dict[str, str]]:

@@ -135,9 +135,15 @@ def build_eval_md(report_path: Path, out_path: Path | None = None) -> Path:
             lines.append("")
     else:
         # No issues found
-        lines.append("## ✅ No Issues Found")
-        lines.append("")
-        lines.append("Everything looks great! Your translated files are ready to use.")
+        needs_review_count = (data.get("needs_review") or {}).get("count", 0)
+        if needs_review_count:
+            lines.append("## ⚠️ Cues Need Review")
+            lines.append("")
+            lines.append(f"⚠️ Translation completed; {needs_review_count} cues need review. See needs_review.json.")
+        else:
+            lines.append("## ✅ No Issues Found")
+            lines.append("")
+            lines.append("Everything looks great! Your translated files are ready to use.")
         lines.append("")
 
     # 3. File Status by Language
