@@ -40,10 +40,9 @@ dev = [
     "pytest>=9.0.2",
     "pytest-cov>=4.0.0",
     "pyinstaller>=5.0.0",
-    "safety>=3.7.0",
     "bandit>=1.9.4",
     "pip-tools>=7.0.0",
-    "marshmallow>=4.2.0"
+    "pip-audit>=2.7.0",
 ]
 gui = [
     "PySide6>=6.6.0,<7.0.0",
@@ -88,11 +87,6 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 # Note: Pylint and Flake8 configurations removed - now handled by Ruff
-
-# Safety configuration for dependency vulnerability scanning
-[tool.safety]
-# Safety will scan requirements and installed packages for known vulnerabilities
-# Run with: safety check --full-report
 
 # Pytest configuration
 [tool.pytest.ini_options]
