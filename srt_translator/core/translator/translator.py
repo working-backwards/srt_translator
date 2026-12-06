@@ -775,6 +775,14 @@ class SRTTranslator:
                 )
             except ReplyError:
                 continue  # already saved as evidence; counts as an attempt
+            except (APIConnectionError, APITimeoutError, RateLimitError) as ex:
+                logger.warning(
+                    "Recovery request %d for batch %s failed (%s); keeping best attempt",
+                    attempt,
+                    batch_ids,
+                    type(ex).__name__,
+                )
+                continue  # counts as an attempt; the best attempt so far is kept
             candidate = [it["tgt"] for it in items]
             cand_findings = check_markers(src_items, candidate)
             cand_score = batch_score(src_items, candidate, cand_findings)

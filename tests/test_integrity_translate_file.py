@@ -205,3 +205,52 @@ def test_termbase_consuming_a_protected_term_is_flagged(tmp_path):
         srt=srt,
     )
     assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(1, "preprocessing_conflict")]
+
+
+def _flaky_client(steps: list):
+    """Fake client: each step is a reply string or an exception instance to raise."""
+    calls: list[dict] = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        step = steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=step))])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))), calls
+
+
+def _run_flaky(tmp_path, steps):
+    src = tmp_path / "in.srt"
+    src.write_text(SRT3, encoding="utf-8")
+    out = tmp_path / "out.srt"
+    t = make_translator(dnt=("Acme",))
+    t.client, calls = _flaky_client(steps)
+    outcome = t.translate_file(
+        input_filepath=str(src), output_filepath=str(out), target_lang="es", evidence_dir=str(tmp_path / "ev")
+    )
+    return outcome, out, calls
+
+
+def _conn_error():
+    import httpx
+    from openai import APIConnectionError
+
+    return APIConnectionError(request=httpx.Request("POST", "https://api.openai.com/v1/x"))
+
+
+def test_transient_error_in_recovery_keeps_best_attempt_and_continues(tmp_path):
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    fixed = reply("Intentamos", "llegar a", f"clientes de {M}.")
+    outcome, _, calls = _run_flaky(tmp_path, [moved, _conn_error(), fixed])
+    assert outcome.status == "clean" and len(calls) == 3
+
+
+def test_transient_errors_in_every_recovery_request_still_write_file(tmp_path):
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    outcome, out, calls = _run_flaky(tmp_path, [moved, _conn_error(), _conn_error()])
+    assert len(calls) == 3
+    assert outcome.status == "needs_review"
+    assert {(i.cue_id, i.reason) for i in outcome.review_items} == {(3, "name_moved_out"), (2, "name_moved_in")}
+    assert "llegar a los clientes de Acme" in out.read_text(encoding="utf-8")
