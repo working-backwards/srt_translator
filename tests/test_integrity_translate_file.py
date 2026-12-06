@@ -6,7 +6,7 @@ import pytest
 
 from srt_translator.core.config.language_config import LanguageConfig
 from srt_translator.core.translator.evidence import EvidenceRecorder
-from srt_translator.core.translator.integrity import ReplyError
+from srt_translator.core.translator.integrity import FileOutcome, IntegrityFailure, ReplyError
 from srt_translator.core.translator.translator import SRTTranslator
 
 
@@ -86,3 +86,122 @@ def test_recovery_note_reaches_the_prompt():
         src_items=["one"], target_lang="es", termbase={}, batch_ids=[1], recovery_note="Fix item 1."
     )
     assert "CORRECTION REQUIRED:\nFix item 1." in calls[0]["messages"][1]["content"]
+
+
+SRT3 = (
+    "1\n00:00:01,000 --> 00:00:02,000\nWe tried hard\n\n"
+    "2\n00:00:02,000 --> 00:00:03,000\nto reach\n\n"
+    "3\n00:00:03,000 --> 00:00:04,000\nAcme customers.\n"
+)
+M = "__DNT_TERM_0__"
+
+
+def run_file(tmp_path, replies, *, dnt=("Acme",), termbase=None, policy="BOUNDED", srt=SRT3):
+    src = tmp_path / "in.srt"
+    src.write_text(srt, encoding="utf-8")
+    out = tmp_path / "out.srt"
+    t = make_translator(dnt=dnt, termbase=termbase, policy=policy)
+    t.client, calls = scripted_client(replies)
+    outcome = t.translate_file(
+        input_filepath=str(src), output_filepath=str(out), target_lang="es", evidence_dir=str(tmp_path / "ev")
+    )
+    return outcome, out, calls
+
+
+def test_clean_batch_needs_no_recovery(tmp_path):
+    outcome, out, calls = run_file(tmp_path, [reply("Intentamos", "llegar a", f"clientes de {M}.")])
+    assert isinstance(outcome, FileOutcome) and outcome.status == "clean" and outcome.review_items == []
+    assert len(calls) == 1
+    assert "clientes de Acme." in out.read_text(encoding="utf-8")
+
+
+def test_moved_name_is_restored_where_placed_and_both_cues_flagged(tmp_path):
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    outcome, out, calls = run_file(tmp_path, [moved, moved, moved])
+    assert len(calls) == 3  # first attempt + 2 recovery requests
+    assert outcome.status == "needs_review"
+    reasons = {(i.cue_id, i.reason) for i in outcome.review_items}
+    assert reasons == {(3, "name_moved_out"), (2, "name_moved_in")}
+    text = out.read_text(encoding="utf-8")
+    assert "llegar a los clientes de Acme" in text  # never deleted
+    assert "__DNT_TERM_" not in text
+
+
+def test_recovery_that_fixes_the_batch_makes_it_clean(tmp_path):
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    fixed = reply("Intentamos", "llegar a", f"clientes de {M}.")
+    outcome, _, calls = run_file(tmp_path, [moved, fixed])
+    assert outcome.status == "clean" and len(calls) == 2
+
+
+def test_worse_recovery_does_not_replace_better_attempt(tmp_path):
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    lost = reply("Intentamos", "llegar a", "clientes.")
+    outcome, out, _ = run_file(tmp_path, [moved, lost, lost])
+    assert {i.reason for i in outcome.review_items} == {"name_moved_out", "name_moved_in"}
+    assert "Acme" in out.read_text(encoding="utf-8")
+
+
+def test_one_of_two_repeated_names_lost_is_flagged(tmp_path):
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nAcme beat Acme.\n"
+    once = reply(f"{M} venció.")
+    outcome, _, _ = run_file(tmp_path, [once, once, once], srt=srt)
+    assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(1, "name_missing")]
+
+
+def test_unknown_marker_is_left_visible_and_flagged(tmp_path):
+    bad = reply("Intentamos", "llegar a", f"clientes de {M} __DNT_TERM_7__.")
+    outcome, out, _ = run_file(tmp_path, [bad, bad, bad])
+    assert (3, "unknown_marker") in {(i.cue_id, i.reason) for i in outcome.review_items}
+    assert "__DNT_TERM_7__" in out.read_text(encoding="utf-8")
+
+
+def test_isolated_empty_cue_after_retries_is_written_and_flagged(tmp_path, monkeypatch):
+    t_replies = [reply("Intentamos", "", f"clientes de {M}.")] * 2  # recovery replies are rejected (content)
+    src = tmp_path / "in.srt"
+    src.write_text(SRT3, encoding="utf-8")
+    t = make_translator(dnt=("Acme",))
+    t.client, calls = scripted_client(list(t_replies))
+    monkeypatch.setattr(t, "_translate_batch_and_extract", lambda **_kw: ["Intentamos", "", f"clientes de {M}."])
+    outcome = t.translate_file(
+        input_filepath=str(src),
+        output_filepath=str(tmp_path / "o.srt"),
+        target_lang="es",
+        evidence_dir=str(tmp_path / "ev"),
+    )
+    assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(2, "empty_after_retries")]
+    assert len(calls) == 2
+
+
+def test_mostly_empty_file_is_a_failure(tmp_path, monkeypatch):
+    src = tmp_path / "in.srt"
+    src.write_text(SRT3, encoding="utf-8")
+    t = make_translator(dnt=("Acme",))
+    t.client, _ = scripted_client([reply("", "", "")] * 2)
+    monkeypatch.setattr(t, "_translate_batch_and_extract", lambda **_kw: ["", "", ""])
+    with pytest.raises(IntegrityFailure):
+        t.translate_file(
+            input_filepath=str(src),
+            output_filepath=str(tmp_path / "o.srt"),
+            target_lang="es",
+            evidence_dir=str(tmp_path / "ev"),
+        )
+    assert not (tmp_path / "o.srt").exists()
+
+
+def test_strict_policy_fails_on_any_review_item(tmp_path):
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    with pytest.raises(IntegrityFailure):
+        run_file(tmp_path, [moved, moved, moved], policy="STRICT")
+
+
+def test_termbase_consuming_a_protected_term_is_flagged(tmp_path):
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nRead Understanding Variation today.\n"
+    outcome, _, _ = run_file(
+        tmp_path,
+        [reply("Lee Understanding 波动 hoy.")],
+        dnt=("Understanding Variation",),
+        termbase={"variation": "波动"},
+        srt=srt,
+    )
+    assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(1, "preprocessing_conflict")]

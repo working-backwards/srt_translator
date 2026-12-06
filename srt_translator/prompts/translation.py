@@ -127,35 +127,3 @@ def build_single_string_fallback_prompt(
         f"TEXT:\n{src_text}\n"
     )
     return sys, usr
-
-
-def build_placeholder_fixer_prompt(
-    *,
-    allowed_placeholders: list[str],
-    rendered_src: str,
-    rendered_tgt: str,
-) -> tuple[str, str]:
-    """Build the placeholder fixer prompts.
-
-    Args:
-        allowed_placeholders: List of allowed placeholder strings.
-        rendered_src: Pre-rendered source items string.
-        rendered_tgt: Pre-rendered target items string.
-
-    Returns:
-        (system_prompt, user_prompt) tuple.
-    """
-    sys = "You are a strict placeholder fixer. Do not translate; only adjust placeholders."
-    prompt = f"""Fix placeholders ONLY. Do not change wording except to:
-- Remove any placeholders NOT in this allowed list: {allowed_placeholders}
-- If a source item contains a placeholder, the same placeholder MUST appear in that target item.
-- Keep the same number of items, same ids, same order.
-- Return JSON ONLY: {{"items":[{{"id":<int>,"tgt":"..."}}, ...]}}
-
-SOURCE ITEMS:
-{rendered_src}
-
-TARGET ITEMS (TO FIX):
-{rendered_tgt}
-"""
-    return sys, prompt

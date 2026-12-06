@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import functools
-import json
 import logging
 import math
 import os
 import random
 import re
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from re import Match, Pattern
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from re import Pattern
 from typing import (
     Any,
     TypeAlias,
@@ -74,19 +74,33 @@ from srt_translator.core.translator.diagnostics import (
     snip,
 )
 from srt_translator.core.translator.evidence import EvidenceRecorder
-from srt_translator.core.translator.integrity import ReplyError, content_problem, parse_reply
+from srt_translator.core.translator.integrity import (
+    MAX_INTEGRITY_RECOVERY_REQUESTS,
+    FileOutcome,
+    IntegrityFailure,
+    MarkerFinding,
+    ReplyError,
+    ReviewItem,
+    batch_score,
+    check_markers,
+    content_problem,
+    describe_findings,
+    marker_counts,
+    parse_reply,
+    preprocessing_conflicts,
+    restore_supported,
+)
 from srt_translator.core.translator.subtitle_formatter import format_subtitle_text
 from srt_translator.core.translator.term_handler import TermHandler, ensure_flat_termbase
 from srt_translator.core.utils.log_types import LoggerLike
 from srt_translator.prompts.diagnostics import build_oversize_diagnostic_system_prompt, build_oversize_probe_question
 from srt_translator.prompts.translation import (
-    build_placeholder_fixer_prompt,
     build_single_string_fallback_prompt,
     build_translation_prompt,
 )
 
 # Token caps: use MAX_COMPLETION_TOKENS_TRANSLATION_BATCH (4096) for any call that returns
-# JSON with multiple subtitles (main batch, placeholder-fixer). Using a small cap (e.g. 120)
+# JSON with multiple subtitles (main batch and integrity recovery). Using a small cap (e.g. 120)
 # truncates the response and produces empty subtitles. Use the smaller constants
 # (DIAGNOSTIC, FALLBACK) or strict-retry computed cap only for single-answer or retry paths.
 
@@ -111,8 +125,6 @@ class Subtitle:
 TIME_RE: Pattern[str] = re.compile(r"(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2}),(?P<ms>\d{3})")
 
 PH_RE: Pattern[str] = re.compile(r"__DNT_TERM_(\d+)__")
-# Detector (Stage 1): placeholder immediately followed by apostrophe (straight or curly)
-TR_PLACEHOLDER_APOS_RE: Pattern[str] = re.compile(r"__DNT_TERM_\d+__['']")
 
 # Union type for OpenAI chat message params (for mypy)
 ChatMsg: TypeAlias = (
@@ -252,38 +264,6 @@ def build_termbase_block(
             seen.add(key)
             lines.append(f"- {source} → {target}")
     return "\n".join(lines) if lines else "(none)"
-
-
-# DNT placeholder validation helpers
-def _extract_ph_ids(text: str, ph_regex: Pattern[str]) -> set[str]:
-    return set(ph_regex.findall(text or ""))
-
-
-def validate_placeholders_pair(
-    src_items: list[str],
-    tgt_items: list[str],
-    ph_regex: Pattern[str],
-) -> dict[int, dict[str, set[str]]]:
-    issues: dict[int, dict[str, set[str]]] = {}
-    for i, (src, tgt) in enumerate(zip(src_items, tgt_items, strict=True)):
-        src_ids = _extract_ph_ids(src, ph_regex)
-        tgt_ids = _extract_ph_ids(tgt, ph_regex)
-        invented = tgt_ids - src_ids
-        missing = src_ids - tgt_ids
-        if invented or missing:
-            issues[i] = {"invented": invented, "missing": missing}
-    return issues
-
-
-def strip_invented_placeholders(text: str, invented_ids: set[str], ph_regex: Pattern[str]) -> str:
-    if not invented_ids:
-        return text
-
-    def _sub(m: Match[str]) -> str:
-        pid = m.group(1)
-        return "" if pid in invented_ids else m.group(0)
-
-    return ph_regex.sub(_sub, text or "")
 
 
 def _is_invalid_translation(text: str, src: str | None = None) -> bool:
@@ -502,113 +482,6 @@ class SRTTranslator:
         file_logger: logging.LoggerAdapter[logging.Logger] = logging.LoggerAdapter(base_logger, extra)
         return file_logger
 
-    def _validate_and_repair_placeholders(
-        self,
-        src_items: list[str],
-        tgt_texts: list[str],
-        batch_ids: list[int],
-        batch_logger: LoggerLike,
-    ) -> list[str]:
-        """Validate and repair placeholder integrity."""
-        # Log input/output for troubleshooting placeholder issues
-        for i, (src, tgt) in enumerate(zip(src_items, tgt_texts, strict=True)):
-            # Use the regex pattern directly to avoid logging violations
-            src_placeholders = PH_RE.findall(src)
-            tgt_placeholders = PH_RE.findall(tgt)
-            if src_placeholders or tgt_placeholders:
-                batch_logger.debug(
-                    "Placeholder comparison (item=%d):\n"
-                    "  Source: %s\n"
-                    "  Target: %s\n"
-                    "  Source placeholders: %s\n"
-                    "  Target placeholders: %s",
-                    i,
-                    src,
-                    tgt,
-                    src_placeholders,
-                    tgt_placeholders,
-                )
-
-        # Policy-aware placeholder validation for apostrophes after placeholders
-        target_lang = getattr(batch_logger, "extra", {}).get("lang", "unknown")
-        if self.language_config.allows_placeholder_apostrophe(target_lang.lower()):
-            # Normalize for detection only: treat "__...__'..." as "__...__"
-            norm_tgts = [TR_PLACEHOLDER_APOS_RE.sub(lambda m: m.group(0)[:-1], t) for t in tgt_texts]
-            ph_issues = validate_placeholders_pair(src_items, norm_tgts, self.term_handler.placeholder_regex)
-            # Once-per-batch debug (observational only)
-            seen = False
-            for i, (_s_i, t_i) in enumerate(zip(src_items, tgt_texts, strict=True)):
-                if TR_PLACEHOLDER_APOS_RE.search(t_i) and not seen:
-                    batch_logger.debug(
-                        "Apostrophe after placeholder observed (allowed for %s, item=%d).",
-                        target_lang,
-                        i,
-                    )
-                    seen = True
-                    break
-        else:
-            ph_issues = validate_placeholders_pair(src_items, tgt_texts, self.term_handler.placeholder_regex)
-            # Stage 1: language-agnostic detector (observational logging only, once per batch)
-            seen = False
-
-            for i, (s_i, t_i) in enumerate(zip(src_items, tgt_texts, strict=True)):
-                if TR_PLACEHOLDER_APOS_RE.search(t_i) and not seen:
-                    batch_logger.debug(
-                        "Observed apostrophe immediately after placeholder (item=%d, lang=%s). Source≈%s | Target≈%s",
-                        i,
-                        target_lang,
-                        snip(s_i),
-                        snip(t_i),
-                    )
-                    seen = True
-                    break
-
-        # Run drift repair BEFORE mutating targets (e.g., before stripping invented tokens),
-        # so we can split on the actual placeholder token (e.g., __DNT_TERM_12__).
-        tgt_texts = self._repair_adjacent_placeholder_drift(
-            _src_items=src_items,
-            tgt_items=tgt_texts,
-            ph_issues=ph_issues,
-            batch_ids=batch_ids,
-            logger=batch_logger,
-        )
-
-        if ph_issues:
-            for idx, kinds in ph_issues.items():
-                inv = ",".join(sorted(kinds["invented"])) or "-"
-                mis = ",".join(sorted(kinds["missing"])) or "-"
-                batch_logger.warning(
-                    "Placeholder check (item=%d): invented=[%s] missing=[%s]",
-                    idx,
-                    inv,
-                    mis,
-                )
-
-            if self.error_policy == "STRICT":
-                fixed = self._reformat_fix_placeholders(
-                    src_items=src_items,
-                    tgt_items=tgt_texts,
-                    ids=batch_ids,
-                    allowed_placeholders=sorted(self.term_handler.placeholder_map.keys()),
-                )
-                if fixed is None:
-                    raise RuntimeError("Reformat failed: phantom/missing placeholders unresolved.")
-                tgt_texts = fixed
-            elif self.error_policy in ("BOUNDED", "DEV"):
-                # After repair, remove any remaining invented tokens; warn about missing but do not invent content.
-                for i, kinds in ph_issues.items():
-                    if kinds["invented"]:
-                        tgt_texts[i] = strip_invented_placeholders(
-                            tgt_texts[i],
-                            kinds["invented"],
-                            self.term_handler.placeholder_regex,
-                        )
-
-        # Restore DNT placeholders
-        tgt_texts = [self.term_handler.restore_all(t) for t in tgt_texts]
-        self.logger.debug("FINAL OUTPUT: %s", tgt_texts)
-        return tgt_texts
-
     # --- Sentence-aware batching ----------------------------
     def _source_sentence_endings(self) -> tuple[str, ...]:
         """Sentence-ending punctuation for the SOURCE language, used to pick
@@ -745,57 +618,6 @@ class SRTTranslator:
         tgt_texts = [it.get("tgt", "") for it in items]
         return tgt_texts
 
-    def _handle_mid_batch_empty_retries(
-        self,
-        batch: list[Subtitle],
-        tgt_texts: list[str],
-        target_lang: str,
-        batch_logger: LoggerLike,
-    ) -> list[str]:
-        """Handle mid-batch empty translation retries."""
-        for i, (_src_raw, tgt_raw) in enumerate(zip([s.text for s in batch], tgt_texts, strict=True)):
-            if tgt_raw.strip():
-                continue
-            sid = batch[i].idx
-            filled = False
-            if i + 1 < len(batch):
-                try:
-                    batch_logger.debug(
-                        "Empty target at idx=%s; attempting pair retry with next cue.",
-                        sid,
-                    )
-                    pair_src = [
-                        self.term_handler.apply_all(batch[i].text),
-                        self.term_handler.apply_all(batch[i + 1].text),
-                    ]
-
-                    pair_ids = [batch[i].idx, batch[i + 1].idx]
-                    pair_items = self._translate_batch_json(
-                        src_items=pair_src,
-                        target_lang=target_lang,
-                        termbase=self.termbase,
-                        batch_ids=pair_ids,
-                        strict=True,
-                    )
-                    if isinstance(pair_items, list) and len(pair_items) >= 1:
-                        candidate = pair_items[0].get("tgt", "")
-                        if candidate and candidate.strip():
-                            tgt_texts[i] = self.term_handler.restore_all(candidate)
-                            batch_logger.debug("Pair retry filled idx=%s successfully.", sid)
-                            filled = True
-                except Exception as ex:
-                    # SANCTIONED DIAGNOSTICS HOOK: strict pair-retry failure
-                    # Probes/logs may be added here (and ONLY here) with tests. Do not add probes elsewhere.
-                    batch_logger.debug("Pair retry failed for idx=%s: %s", sid, ex)
-            if not filled:
-                if self.error_policy == "STRICT":
-                    raise RuntimeError(f"Empty translation for subtitle idx={sid}")
-                batch_logger.warning(
-                    "Empty translation for subtitle idx=%s; leaving empty for evaluator.",
-                    sid,
-                )
-        return tgt_texts
-
     # ---------- Public API ----------
 
     def translate_file(
@@ -804,43 +626,37 @@ class SRTTranslator:
         input_filepath: str,
         output_filepath: str,
         target_lang: str,
-    ) -> None:
-        # Reset consecutive failure counter for this file/lang run
+        evidence_dir: str | None = None,
+    ) -> FileOutcome:
         self._consecutive_decode_failures = 0
-
-        # 1) Setup file logging and load/parse SRT
         file_logger = self._setup_file_logging(input_filepath, target_lang)
         file_logger.info(
             "Using subtitle-based translation system for %s → %s",
             os.path.basename(input_filepath),
             target_lang,
         )
-
         src_subs = _load_and_parse_file(input_filepath)
-        self.logger.info(
-            "Processing %d subtitles for %s",
-            len(src_subs),
-            os.path.basename(input_filepath),
+        self.logger.info("Processing %d subtitles for %s", len(src_subs), os.path.basename(input_filepath))
+
+        out_path = Path(output_filepath)
+        self._evidence = EvidenceRecorder(
+            Path(evidence_dir) if evidence_dir else out_path.parent / f"{out_path.stem}.integrity"
         )
+        index_to_term = {
+            PH_RE.search(ph).group(1): term  # type: ignore[union-attr]
+            for term, ph in self.term_handler.placeholder_map.items()
+        }
+        order = [s.idx for s in src_subs]
+        position = {cue_id: i for i, cue_id in enumerate(order)}
 
-        # 2) Create batches with logging
+        def neighbours(cue_id: int) -> tuple[int, ...]:
+            i = position[cue_id]
+            return tuple(order[j] for j in (i - 1, i + 1) if 0 <= j < len(order))
+
         batches = self._create_batches_with_logging(src_subs, target_lang, file_logger)
-        all_tgt_subs: list[Subtitle] = []
-
-        # === Cross-batch pair-retry state ===================================
-        # If the *last* cue of a batch returns empty, we cannot repair it inside
-        # the same batch (no "next" cue available). We defer a one-shot pair-retry
-        # to the start of the next loop iteration, when the head of the next batch
-        # is available. We then patch the fixed text back into all_translated_texts.
-        #
-        # We keep at most one deferred retry at a time; it is resolved immediately
-        # on the next batch. This preserves both invariants:
-        #   - 1:1 cue parity with source
-        #   - original timings unchanged
-        deferred_tail_retry: dict[str, Any] | None = None
-
-        # Language CPS cap
         cps_cap = self.language_config.get_cps_cap(target_lang)
+        all_tgt_subs: list[Subtitle] = []
+        review: list[ReviewItem] = []
 
         for bi, batch in enumerate(batches, start=1):
             if self.stop_check is not None and self.stop_check():
@@ -852,78 +668,31 @@ class SRTTranslator:
                     len(batches),
                 )
                 raise TranslationCancelledError("Translation cancelled by user")
-            # Batch-scoped logger with correlation ids
             batch_logger = logging.LoggerAdapter(file_logger, {"batch": bi, "ids": [s.idx for s in batch]})
-
-            # Handle deferred tail now, pairing with THIS batch's head via shape-lock
-            if deferred_tail_retry is not None:
-                if batch:
-                    head = batch[0]
-                    pair_src = [
-                        deferred_tail_retry["source_text_with_placeholders"],
-                        self.term_handler.apply_all(head.text),
-                    ]
-                    pair_ids = [deferred_tail_retry["cue_index"], head.idx]
-                    batch_logger.debug(
-                        "Empty target at idx=%s; pair retry across batch boundary (pair_ids=%s).",
-                        deferred_tail_retry["cue_index"],
-                        pair_ids,
-                    )
-                    try:
-                        pair_tgts = self._translate_with_simple_shape_lock(
-                            pair_src,
-                            target_lang,
-                            self.termbase,
-                            pair_ids,
-                            logger=batch_logger,
-                        )
-                        fixed = pair_tgts[0].get("text", "") if pair_tgts else ""
-                        if fixed:
-                            fixed = self.term_handler.restore_all(fixed)
-                        if fixed.strip():
-                            all_tgt_subs[deferred_tail_retry["out_index"]].text = fixed
-                            batch_logger.debug(
-                                "Pair retry filled idx=%s successfully.",
-                                deferred_tail_retry["cue_index"],
-                            )
-                        else:
-                            batch_logger.error(
-                                "Empty translation for subtitle idx=%s; leaving empty for evaluator.",
-                                deferred_tail_retry["cue_index"],
-                            )
-                    except Exception as ex:
-                        batch_logger.debug(
-                            "Pair retry failed for idx=%s: %s",
-                            deferred_tail_retry["cue_index"],
-                            ex,
-                        )
-                        batch_logger.warning(
-                            "Empty translation for subtitle idx=%s; leaving empty for evaluator.",
-                            deferred_tail_retry["cue_index"],
-                        )
-                    finally:
-                        deferred_tail_retry = None
-                else:
-                    batch_logger.warning(
-                        "Empty translation for subtitle idx=%s at end-of-file; leaving empty for evaluator.",
-                        deferred_tail_retry["cue_index"],
-                    )
-                    deferred_tail_retry = None
-
-            # One-line heartbeat for creators (keep at INFO)
+            ids = [s.idx for s in batch]
             batch_logger.info(
                 "Batch %d/%d: processing %d subtitles (file=%s ids=%s)",
                 bi,
                 len(batches),
                 len(batch),
                 os.path.basename(input_filepath),
-                [s.idx for s in batch],
+                ids,
             )
-
-            # Preprocess: apply termbase + DNT placeholders on a per-subtitle basis
             src_items = [self.term_handler.apply_all(s.text) for s in batch]
-
-            # Log source items being sent to AI for troubleshooting
+            for sub, prepared in zip(batch, src_items, strict=True):
+                lost = preprocessing_conflicts(self.term_handler.apply_dnt_placeholders(sub.text), prepared)
+                if lost:
+                    names = ", ".join(index_to_term.get(m, m) for m in lost)
+                    batch_logger.warning("Termbase replaced protected term(s) in cue %s: %s", sub.idx, names)
+                    review.append(
+                        ReviewItem(
+                            sub.idx,
+                            "preprocessing_conflict",
+                            neighbours(sub.idx),
+                            None,
+                            f"termbase replaced protected term(s): {names}",
+                        )
+                    )
             file_logger.debug(
                 "Sending batch %d/%d to AI (lang=%s):\n%s",
                 bi,
@@ -931,57 +700,149 @@ class SRTTranslator:
                 target_lang,
                 "\n".join([f"  {i}: {text}" for i, text in enumerate(src_items)]),
             )
-
-            # 3) Translate batch and validate placeholders
-            tgt_texts = self._translate_batch_and_extract(
-                src_items=src_items,
-                batch_ids=[s.idx for s in batch],
-                target_lang=target_lang,
-                batch_logger=batch_logger,
+            first = self._translate_batch_and_extract(
+                src_items=src_items, batch_ids=ids, target_lang=target_lang, batch_logger=batch_logger
+            )
+            best, findings, evidence = self._recover_batch(
+                src_items=src_items, tgt_texts=first, batch_ids=ids, target_lang=target_lang, logger=batch_logger
+            )
+            review.extend(self._review_items(batch, src_items, best, findings, evidence, index_to_term, neighbours))
+            supported = set(sum((marker_counts(s) for s in src_items), Counter()))
+            restored = [restore_supported(t, supported, index_to_term) for t in best]
+            all_tgt_subs.extend(
+                _format_and_append_subtitles(batch=batch, tgt_texts=restored, target_lang=target_lang, cps_cap=cps_cap)
             )
 
-            tgt_texts = self._validate_and_repair_placeholders(
-                src_items=src_items,
-                tgt_texts=tgt_texts,
-                batch_ids=[s.idx for s in batch],
-                batch_logger=batch_logger,
-            )
+        linguistic = [(s, t) for s, t in zip(src_subs, all_tgt_subs, strict=True) if s.text.strip()]
+        empty = sum(1 for _s, t in linguistic if not t.text.strip())
+        if linguistic and empty * 2 > len(linguistic):
+            raise IntegrityFailure(f"no usable translation: {empty} of {len(linguistic)} cues are empty")
+        if review and self.error_policy == "STRICT":
+            raise IntegrityFailure(f"{len(review)} cue(s) need review and error_policy is STRICT")
 
-            # 3a) Handle mid-batch empty retries
-            tgt_texts = self._handle_mid_batch_empty_retries(
-                batch=batch,
-                tgt_texts=tgt_texts,
-                target_lang=target_lang,
-                batch_logger=batch_logger,
-            )
-
-            # 4) Format and append subtitles
-            formatted_subs = _format_and_append_subtitles(
-                batch=batch,
-                tgt_texts=tgt_texts,
-                target_lang=target_lang,
-                cps_cap=cps_cap,
-            )
-            all_tgt_subs.extend(formatted_subs)
-
-        # 3) Render and write
         out_text = render_srt(all_tgt_subs)
         with open(output_filepath, "w", encoding="utf-8") as f:
             f.write(out_text)
-
-        # Defer fixes to core.main; just log what we produced.
-        if file_logger:
-            file_logger.debug(
-                "Translated %s → %s (lang=%s). Placeholder restoration will run in core.main Fixer pass.",
-                os.path.basename(input_filepath),
-                os.path.basename(output_filepath),
-                target_lang,
-            )
-
+        status = "needs_review" if review else "clean"
         file_logger.info(
-            "Subtitle-based translation completed for %s",
+            "Subtitle-based translation completed for %s (%s, %d cue(s) need review)",
             os.path.basename(input_filepath),
+            status,
+            len(review),
         )
+        return FileOutcome(status=status, review_items=review, written_text=out_text)
+
+    def _recover_batch(
+        self,
+        *,
+        src_items: list[str],
+        tgt_texts: list[str],
+        batch_ids: list[int],
+        target_lang: str,
+        logger: LoggerLike,
+    ) -> tuple[list[str], list[MarkerFinding], str | None]:
+        """Up to MAX_INTEGRITY_RECOVERY_REQUESTS whole-batch retries; keep the best attempt intact."""
+        best = list(tgt_texts)
+        best_findings = check_markers(src_items, best)
+        best_score = batch_score(src_items, best, best_findings)
+        if best_score == (0, 0):
+            return best, best_findings, None
+        evidence = self._record_evidence(
+            "non-clean-attempt",
+            {
+                "attempt": 0,
+                "ids": batch_ids,
+                "source_items": src_items,
+                "targets": best,
+                "findings": [asdict(f) for f in best_findings],
+                "score": list(best_score),
+            },
+        )
+        for attempt in range(1, MAX_INTEGRITY_RECOVERY_REQUESTS + 1):
+            if self.stop_check is not None and self.stop_check():
+                raise TranslationCancelledError("Translation cancelled by user")
+            empty_positions = [
+                i for i, (s, t) in enumerate(zip(src_items, best, strict=True)) if s.strip() and not t.strip()
+            ]
+            note = describe_findings(best_findings, batch_ids, empty_positions)
+            try:
+                items = self._translate_batch_json(
+                    src_items=src_items,
+                    target_lang=target_lang,
+                    termbase=self.termbase,
+                    batch_ids=batch_ids,
+                    recovery_note=note,
+                )
+            except ReplyError:
+                continue  # already saved as evidence; counts as an attempt
+            candidate = [it["tgt"] for it in items]
+            cand_findings = check_markers(src_items, candidate)
+            cand_score = batch_score(src_items, candidate, cand_findings)
+            self._record_evidence(
+                "recovery-attempt",
+                {
+                    "attempt": attempt,
+                    "ids": batch_ids,
+                    "targets": candidate,
+                    "findings": [asdict(f) for f in cand_findings],
+                    "score": list(cand_score),
+                },
+            )
+            if cand_score < best_score:
+                best, best_findings, best_score = candidate, cand_findings, cand_score
+            if best_score == (0, 0):
+                break
+        if best_score != (0, 0):
+            logger.warning(
+                "Batch %s still needs review after %d recovery request(s): score=%s [evidence: %s]",
+                batch_ids,
+                MAX_INTEGRITY_RECOVERY_REQUESTS,
+                best_score,
+                evidence or "-",
+            )
+        return best, best_findings, evidence
+
+    @staticmethod
+    def _review_items(
+        batch: list[Subtitle],
+        src_items: list[str],
+        tgt_texts: list[str],
+        findings: list[MarkerFinding],
+        evidence: str | None,
+        index_to_term: dict[str, str],
+        neighbours: Callable[[int], tuple[int, ...]],
+    ) -> list[ReviewItem]:
+        ids = [s.idx for s in batch]
+        items: list[ReviewItem] = []
+        for f in findings:
+            term = index_to_term.get(f.marker, f"__DNT_TERM_{f.marker}__")
+            if f.kind == "moved" and f.expected_at is not None and f.found_at is not None:
+                src_id, dst_id = ids[f.expected_at], ids[f.found_at]
+                items.append(ReviewItem(src_id, "name_moved_out", (dst_id,), evidence, f"{term} moved to cue {dst_id}"))
+                items.append(
+                    ReviewItem(dst_id, "name_moved_in", (src_id,), evidence, f"{term} belongs to cue {src_id}")
+                )
+            elif f.kind == "missing" and f.expected_at is not None:
+                cue = ids[f.expected_at]
+                items.append(ReviewItem(cue, "name_missing", neighbours(cue), evidence, f"{term} is missing"))
+            elif f.kind == "extra" and f.found_at is not None:
+                cue = ids[f.found_at]
+                items.append(ReviewItem(cue, "name_extra", neighbours(cue), evidence, f"extra {term}"))
+            elif f.found_at is not None:
+                cue = ids[f.found_at]
+                items.append(
+                    ReviewItem(
+                        cue,
+                        "unknown_marker",
+                        neighbours(cue),
+                        evidence,
+                        f"__DNT_TERM_{f.marker}__ is not in the source; left as is",
+                    )
+                )
+        for sub, src, tgt in zip(batch, src_items, tgt_texts, strict=True):
+            if src.strip() and not tgt.strip():
+                items.append(ReviewItem(sub.idx, "empty_after_retries", neighbours(sub.idx), evidence, ""))
+        return items
 
     # ---------- Core calls ----------
 
@@ -1253,64 +1114,6 @@ class SRTTranslator:
             out = out[1:-1].strip()
         return out
 
-    def _reformat_fix_placeholders(
-        self,
-        *,
-        src_items: list[str],
-        tgt_items: list[str],
-        ids: list[int],
-        allowed_placeholders: list[str],
-    ) -> list[str] | None:
-        """
-        Ask model to remove invented placeholders and restore any missing ones
-        that appear in the corresponding source item.
-        """
-        sys, prompt = build_placeholder_fixer_prompt(
-            allowed_placeholders=allowed_placeholders,
-            rendered_src=self._render_items_for_prompt(ids, src_items),
-            rendered_tgt=self._render_items_for_prompt(ids, tgt_items),
-        )
-
-        # Prepare the messages payload for logging
-        messages_payload = [
-            {"role": "system", "content": sys},
-            {"role": "user", "content": prompt},
-        ]
-
-        # Placeholder-fixer returns JSON for multiple items (same shape as main batch);
-        # use MAX_COMPLETION_TOKENS_TRANSLATION_BATCH so the response is not truncated.
-        params = {
-            "model": self.translation_model_name,
-            "messages": cast(Sequence[ChatMsg], messages_payload),
-            "response_format": {"type": "json_object"},
-            **build_call_params(
-                self.translation_model_name,
-                max_completion_tokens=MAX_COMPLETION_TOKENS_TRANSLATION_BATCH,
-                temperature=self.temperature,
-            ),
-        }
-
-        resp = self.client.chat.completions.create(**params)
-        content = (resp.choices[0].message.content or "").strip()
-        try:
-            data = json.loads(content)
-            items = data.get("items", [])
-            if len(items) != len(ids):
-                return None
-            return [obj.get("tgt", "") for obj in items]
-        except Exception:
-            # Log the payload sent to translator and the response received when failure occurs
-            self.logger.info(
-                "Placeholder fix failure - Payload sent to translator:\nSystem: %s\nUser: %s",
-                sys,
-                prompt,
-            )
-            self.logger.info(
-                "Placeholder fix failure - Raw response received from translator:\n%s",
-                content,
-            )
-            return None
-
     # ---------- Helpers ----------
 
     # Removed: no backward compatibility; single cps_cap is required in config.
@@ -1322,78 +1125,6 @@ class SRTTranslator:
             clean = (t or "").replace("\n", " ").replace("{", "{{").replace("}", "}}").strip()
             rows.append(f"{i}) {clean}")
         return "\n".join(rows)
-
-    # ---------- Adjacent placeholder drift repair ----------
-    def _repair_adjacent_placeholder_drift(
-        self,
-        *,
-        _src_items: list[str],
-        tgt_items: list[str],
-        ph_issues: dict[int, dict[str, set[str]]],
-        batch_ids: list[int],
-        logger: LoggerLike,
-    ) -> list[str]:
-        """
-        If item i 'invented' a placeholder that item i+1 'missed', and i+1 is empty,
-        the model likely under-ran and merged content forward. Split item i at the
-        first occurrence of that placeholder token and move the tail to item i+1.
-        This preserves cue parity and original timings. Runs BEFORE placeholder restore.
-        """
-        if not tgt_items or not ph_issues:
-            return tgt_items
-
-        out = list(tgt_items)
-        n = len(out)
-
-        for i in range(n - 1):
-            issues_i = ph_issues.get(i)
-            issues_next = ph_issues.get(i + 1)
-            if not issues_i or not issues_next:
-                continue
-
-            invented_here = issues_i.get("invented", set())
-            missing_next = issues_next.get("missing", set())
-            if not invented_here or not missing_next:
-                continue
-
-            leaked = sorted(invented_here.intersection(missing_next))
-            if not leaked:
-                continue
-
-            # Only repair when the next slot is effectively empty.
-            if out[i + 1].strip():
-                continue
-
-            pid = leaked[0]
-            token = f"__DNT_TERM_{pid}__"
-            text_i = out[i]
-            pos = text_i.find(token)
-            if pos < 0:
-                # Cannot locate token; skip to avoid heuristic, non-deterministic splits.
-                logger.debug(
-                    "adjacent-repair: token %s not found in item %d (id=%s); skipping",
-                    token,
-                    i,
-                    batch_ids[i] if i < len(batch_ids) else "?",
-                )
-                continue
-
-            head = text_i[:pos].rstrip()
-            tail = text_i[pos:].lstrip()
-            if not tail:
-                continue
-
-            out[i] = head
-            out[i + 1] = tail
-
-            logger.debug(
-                "adjacent-repair: moved tail starting with %s from id=%s to id=%s",
-                token,
-                batch_ids[i] if i < len(batch_ids) else "?",
-                batch_ids[i + 1] if (i + 1) < len(batch_ids) else "?",
-            )
-
-        return out
 
     def _translate_with_simple_shape_lock(
         self,
