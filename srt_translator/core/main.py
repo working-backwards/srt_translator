@@ -31,6 +31,17 @@ def _write_needs_review(batch_dir: str, items: list[dict]) -> str:
     return path
 
 
+def _relative_evidence(evidence: str | None, batch_dir: str) -> str | None:
+    """Evidence path relative to the batch folder, with forward slashes, so a shared
+    needs_review.json does not expose local paths. None stays None."""
+    if not evidence:
+        return None
+    try:
+        return Path(os.path.relpath(evidence, batch_dir)).as_posix()
+    except ValueError:  # e.g. a different drive on Windows
+        return Path(evidence).name
+
+
 def _fail_language(
     successful_languages: list[dict],
     failed_languages: list[dict],
@@ -419,12 +430,25 @@ def translate_srt_files(
                     f"saved file structure differs from source: {rel}",
                 )
                 continue
+            if extra and config.error_policy == "STRICT":
+                logger.error("Final check found %d cue(s) needing review in %s under STRICT", len(extra), rel)
+                _fail_language(
+                    successful_languages,
+                    failed_languages,
+                    lang_name,
+                    lang_code,
+                    f"final check: {len(extra)} cue(s) need review in {rel} and error_policy is STRICT",
+                )
+                continue
             items = list(outcome.review_items) + extra
             if items:
                 for entry in successful_languages:
                     if entry["code"] == lang_code:
                         entry["status"] = "needs_review"
-            review_rows.extend(i.to_dict(file=rel, language=lang_code) for i in items)
+            for i in items:
+                row = i.to_dict(file=rel, language=lang_code)
+                row["evidence"] = _relative_evidence(i.evidence, batch_dir)
+                review_rows.append(row)
         successful_translations = len(successful_languages)
         needs_review_path: str | None = None
         review_list_error: str | None = None

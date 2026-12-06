@@ -191,6 +191,10 @@ def test_isolated_empty_cue_after_retries_is_written_and_flagged(tmp_path, monke
     )
     assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(2, "empty_after_retries")]
     assert len(calls) == 2
+    out = tmp_path / "o.srt"
+    assert out.exists()
+    text = out.read_text(encoding="utf-8")
+    assert "Intentamos" in text and "clientes de Acme." in text
 
 
 def test_mostly_empty_file_is_a_failure(tmp_path, monkeypatch):
