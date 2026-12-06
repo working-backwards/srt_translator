@@ -52,6 +52,7 @@ def normalize_markers(text: str) -> str:
 
     return LOOSE_PH_RE.sub(_sub, text or "")
 
+
 # Exact replies (after trimming, case-insensitive) that mean the model produced no
 # translation. Add entries only with evidence and a test.
 SENTINELS = frozenset({"(none)"})

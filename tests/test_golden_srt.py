@@ -164,4 +164,3 @@ def test_golden_structure_and_invariants(tmp_path: Path, caplog, filename, langu
         # Apostrophe-after-placeholder: covered structurally by integrity + literal 'API's'
         if filename == "golden_placeholder_apostrophe.srt":
             assert "API's" in out_text
-
