@@ -102,3 +102,15 @@ def test_review_list_write_failure_is_reported(tmp_path):
     ):
         summary = _run(_config(tmp_path))
     assert summary["review_list_error"] == "disk full"
+
+
+def test_unreadable_saved_file_is_failed_language_not_abort(tmp_path):
+    with (
+        patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(SRC, [])),
+        patch("srt_translator.core.main.verify_saved_file", side_effect=OSError("gone")),
+    ):
+        summary = _run(_config(tmp_path))
+    assert summary["successful_languages"] == []
+    assert summary["failed_languages"][0]["code"] == "es"
+    assert summary["failed_languages"][0]["error_type"] == "IntegrityFailure"
+    assert Path(summary["needs_review_path"]).exists()

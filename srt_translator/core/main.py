@@ -31,6 +31,25 @@ def _write_needs_review(batch_dir: str, items: list[dict]) -> str:
     return path
 
 
+def _fail_language(
+    successful_languages: list[dict],
+    failed_languages: list[dict],
+    lang_name: str,
+    lang_code: str,
+    message: str,
+) -> None:
+    """Move a language from successful to failed after a final-check failure."""
+    successful_languages[:] = [e for e in successful_languages if e["code"] != lang_code]
+    failed_languages.append(
+        {
+            "language": lang_name,
+            "code": lang_code,
+            "error_type": "IntegrityFailure",
+            "message": message,
+        }
+    )
+
+
 def translate_srt_files(
     file_paths: list[str],
     config: TranslationConfig,
@@ -395,17 +414,26 @@ def translate_srt_files(
             if any(e["code"] == lang_code for e in failed_languages):
                 continue  # language already failed; its partial files are not delivered
             rel = f"{lang_code}/{os.path.basename(out_path)}"
-            ok, extra = verify_saved_file(Path(out_path), Path(src_path), outcome.written_text)
+            try:
+                ok, extra = verify_saved_file(Path(out_path), Path(src_path), outcome.written_text)
+            except (OSError, ValueError) as e:
+                logger.error("Final check could not read %s: %s", rel, e)
+                _fail_language(
+                    successful_languages,
+                    failed_languages,
+                    lang_name,
+                    lang_code,
+                    f"final check could not read saved file {rel}: {e}",
+                )
+                continue
             if not ok:
                 logger.error("Saved file failed the structural check: %s", rel)
-                successful_languages = [e for e in successful_languages if e["code"] != lang_code]
-                failed_languages.append(
-                    {
-                        "language": lang_name,
-                        "code": lang_code,
-                        "error_type": "IntegrityFailure",
-                        "message": f"saved file structure differs from source: {rel}",
-                    }
+                _fail_language(
+                    successful_languages,
+                    failed_languages,
+                    lang_name,
+                    lang_code,
+                    f"saved file structure differs from source: {rel}",
                 )
                 continue
             items = list(outcome.review_items) + extra
