@@ -14,16 +14,16 @@
 - **Public repo:** tests and examples use synthetic text only. No course text, reviewer wording, real keys or paid calls.
 - **Logging:** parameterized only, e.g. `logger.info("msg %s", val)`. No f-strings or `%` in logger calls.
 - The core engine reads only `TranslationConfig`, never env vars or global settings.
-- **Never strip a marker.** Never splice text from different attempts into one batch. Never manufacture content.
+- **Never strip a marker (see the owner decision below for invented markers).** Never splice text from different attempts into one batch. Never manufacture content.
 - At most **2** whole-batch integrity recovery requests per batch (`MAX_INTEGRITY_RECOVERY_REQUESTS = 2`). No single-cue fallback in this release.
 - **`needs_review`:** the SRT is written, and every flagged cue appears in `needs_review.json`. These files never go into `failed_languages`.
 - **`failed`:** no usable translation means more than half of the cues with non-blank source are empty. Then raise `IntegrityFailure` and write no file.
-- **`error_policy`:** under `STRICT`, any review item raises `IntegrityFailure`. `BOUNDED` and `DEV` produce `needs_review`. No policy deletes markers.
+- **`error_policy`:** under `STRICT`, any review item raises `IntegrityFailure`. `BOUNDED` and `DEV` produce `needs_review`. No policy deletes markers (see the owner decision below for invented markers).
 - **Deferred, not in this PR:** an integrity manifest, the report-schema redesign, hashes, atomic writes, spend gating and the single-cue fallback.
 - **Commit style:** conventional commits; end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-
-Owner decision (2026-12-05): a marker whose name is not in the batch's source (an invented marker) is removed automatically and still listed in `needs_review.json`. Markers of real protected names are never removed.
 - **Branch:** `fix/integrity-no-silent-loss`. Merge through a PR reviewed by the external reviewer.
+
+Owner decision (2026-12-05): a marker whose name does not appear in the batch's source text is treated as invented. It is removed automatically and still listed in `needs_review.json` (`unknown_marker`). This includes a real protected name's marker that the model placed in a batch whose source never mentions that name, because restoring it would insert a name the speaker did not say. Markers of names present in the batch's source are never removed.
 
 ## File map
 

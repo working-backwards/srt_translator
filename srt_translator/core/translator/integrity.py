@@ -198,33 +198,53 @@ def restore_supported(text: str, supported: set[str], index_to_term: dict[str, s
     return PH_RE.sub(_sub, text or "")
 
 
-_SPACE_RUN_RE = re.compile(r" {2,}")
-_SPACE_BEFORE_PUNCT_RE = re.compile(r" +(?=[.,;:!?\u3002\uFF0C\uFF1B\uFF1A\uFF01\uFF1F\u3001])")
+_REMOVABLE_RE = re.compile(r"( ?)__DNT_TERM_(\d+)__( ?)")
+_NO_LEADING_SPACE = frozenset(".,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\u3001\n")
 
 
 def remove_unsupported(text: str, supported: set[str]) -> str:
-    """Remove canonical markers whose index is not in `supported`, then tidy the gap.
+    """Remove canonical markers whose index is not in `supported`.
 
-    Text that holds no removed marker is returned unchanged. Otherwise runs of
-    spaces collapse to one, a space left before punctuation is dropped, and the
-    ends are stripped.
+    Only the text around each removed marker changes: the marker goes with one
+    adjacent space (the preceding one if present, else the following one), a
+    marker glued between two word characters leaves a single space, and no space
+    is left at a line edge or before punctuation that followed the marker. Text
+    that holds no removed marker is returned unchanged; the ends are stripped
+    only when a removal touched one.
     """
     text = text or ""
+    touched_end = False
     removed = False
 
     def _sub(match: re.Match[str]) -> str:
-        nonlocal removed
-        if match.group(1) in supported:
+        nonlocal touched_end, removed
+        pre, idx, post = match.group(1), match.group(2), match.group(3)
+        if idx in supported:
             return match.group(0)
         removed = True
-        return ""
+        start, end = match.start(), match.end()
+        left = text[start - 1] if start > 0 else ""
+        right = text[end] if end < len(text) else ""
+        if start == 0 or end == len(text):
+            touched_end = True
+        at_line_start = left in ("", "\n")
+        at_line_end = right in ("", "\n")
+        if pre:
+            # The preceding space goes; keep the following one unless it would
+            # sit at a line edge.
+            return "" if (not post or at_line_start or at_line_end) else post
+        if post:
+            # Attached to the previous word: keep the space unless it would sit
+            # at a line edge or before punctuation.
+            if at_line_start or left.isspace() or right in _NO_LEADING_SPACE or at_line_end:
+                return ""
+            return post
+        return " " if left.isalnum() and right.isalnum() else ""
 
-    out = PH_RE.sub(_sub, text)
+    out = _REMOVABLE_RE.sub(_sub, text)
     if not removed:
         return text
-    out = _SPACE_RUN_RE.sub(" ", out)
-    out = _SPACE_BEFORE_PUNCT_RE.sub("", out)
-    return out.strip()
+    return out.strip() if touched_end else out
 
 
 def preprocessing_conflicts(dnt_only: str, preprocessed: str) -> list[str]:

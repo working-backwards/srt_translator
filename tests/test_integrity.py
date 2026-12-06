@@ -232,3 +232,26 @@ def test_remove_unsupported_returns_text_without_removals_unchanged():
 
 def test_remove_unsupported_cue_with_only_an_invented_marker_becomes_empty():
     assert remove_unsupported("__DNT_TERM_7__", set()) == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Wait ... what __DNT_TERM_7__", "Wait ... what"),
+        ("Quoi __DNT_TERM_7__ ?", "Quoi ?"),
+        ("clientes de Acme __DNT_TERM_7__.", "clientes de Acme."),
+        ("line one __DNT_TERM_7__\nline two", "line one\nline two"),
+        ("a\n__DNT_TERM_7__ b", "a\nb"),
+        ("foo__DNT_TERM_7__bar", "foo bar"),
+        ("说__DNT_TERM_7__。", "说。"),
+        ("foo__DNT_TERM_7__ bar", "foo bar"),
+        ("a __DNT_TERM_7__ __DNT_TERM_8__ b", "a b"),
+    ],
+)
+def test_remove_unsupported_tidies_only_at_the_removal_point(text, expected):
+    assert remove_unsupported(text, {"0"}) == expected
+
+
+def test_remove_unsupported_preserves_odd_spacing_elsewhere():
+    text = "Hi  there ,  ok ...  and __DNT_TERM_7__ more !  Done"
+    assert remove_unsupported(text, {"0"}) == "Hi  there ,  ok ...  and more !  Done"
