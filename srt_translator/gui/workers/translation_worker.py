@@ -451,7 +451,7 @@ class TranslationWorker(QObject):
                 # Don't fail the translation - evaluation is optional
                 self._throttled_emit(
                     self.progress_updated,
-                    f"Evaluation failed: {e} (translation completed successfully)",
+                    f"Evaluation failed: {e} (translation status: {results.get('status', 'unknown')})",
                 )
 
             # Emit completion via signal (thread-safe)

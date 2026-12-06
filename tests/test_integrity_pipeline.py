@@ -114,3 +114,15 @@ def test_unreadable_saved_file_is_failed_language_not_abort(tmp_path):
     assert summary["failed_languages"][0]["code"] == "es"
     assert summary["failed_languages"][0]["error_type"] == "IntegrityFailure"
     assert Path(summary["needs_review_path"]).exists()
+
+
+def test_overall_status():
+    from srt_translator.api import overall_status
+
+    base = {"successes": 1, "errors": 0, "needs_review_count": 0, "cancelled": False, "review_list_error": None}
+    assert overall_status(base) == "success"
+    assert overall_status({**base, "needs_review_count": 3}) == "partial"
+    assert overall_status({**base, "errors": 1}) == "partial"
+    assert overall_status({**base, "successes": 0, "errors": 1}) == "failed"
+    assert overall_status({**base, "review_list_error": "disk full"}) == "failed"
+    assert overall_status({**base, "cancelled": True}) == "cancelled"

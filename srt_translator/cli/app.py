@@ -159,6 +159,8 @@ Examples:
         logger.error("Configuration error: %s", e)
         return 2
 
+    exit_code = 0
+
     # Call main function with the configuration
     try:
         # input_dir = raw_config.get("input_directory", "original_captions")
@@ -177,7 +179,17 @@ Examples:
         cfg_with_files = api_cfg.__class__(**{**api_cfg.__dict__, "files": files})
         # Run translation and get results including batch directory
         results = Translator(cfg_with_files).run()
-        logger.info("Translation completed successfully")
+        status = results.get("status", "success")
+        nr = results.get("needs_review_count", 0)
+        if status in ("failed", "cancelled") or results.get("failed", 0):
+            logger.error("Translation finished with failures (status=%s)", status)
+            exit_code = 1
+        elif nr:
+            logger.warning("Translation completed; %s cues need review: %s", nr, results.get("needs_review_path"))
+            exit_code = 2
+        else:
+            logger.info("Translation completed successfully")
+            exit_code = 0
 
         # Post-translation evaluation (config-gated)
         try:
@@ -241,7 +253,7 @@ Examples:
         logger.error("Unexpected error: %s", e)
         return 1
 
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
