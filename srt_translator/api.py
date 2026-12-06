@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from srt_translator.core.config.models import TranslationConfig
 
 
-def overall_status(summary: dict[str, Any]) -> str:
+def overall_status(summary: Mapping[str, Any]) -> str:
     """Collapse a run summary into success / partial / failed / cancelled."""
     if summary.get("cancelled"):
         return "cancelled"
