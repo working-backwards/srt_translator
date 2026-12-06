@@ -22,6 +22,7 @@ from openai import APIConnectionError, AuthenticationError, PermissionDeniedErro
 
 from srt_translator.core.config.models import LogMode, TranslationConfig
 from srt_translator.core.main import translate_srt_files
+from srt_translator.core.translator.integrity import FileOutcome
 
 
 def _policies() -> dict:
@@ -64,12 +65,14 @@ def _make_factory(outcomes: dict[str, Exception | None]):
     def factory(**_kwargs):
         inst = MagicMock()
 
-        def translate_file(*, input_filepath: str, output_filepath: str, target_lang: str):
+        def translate_file(*, input_filepath: str, output_filepath: str, target_lang: str, **_):
             outcome = outcomes.get(target_lang)
             if isinstance(outcome, Exception):
                 raise outcome
             Path(output_filepath).parent.mkdir(parents=True, exist_ok=True)
-            Path(output_filepath).write_text("ok", encoding="utf-8")
+            text = Path(input_filepath).read_text(encoding="utf-8")
+            Path(output_filepath).write_text(text, encoding="utf-8")
+            return FileOutcome("clean", [], text)
 
         inst.translate_file.side_effect = translate_file
         return inst

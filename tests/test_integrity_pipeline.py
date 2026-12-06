@@ -1,0 +1,104 @@
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from srt_translator.core.config.models import LogMode, TranslationConfig
+from srt_translator.core.final_check import verify_saved_file
+from srt_translator.core.main import translate_srt_files
+from srt_translator.core.translator.integrity import FileOutcome, ReviewItem
+
+SRC = "1\n00:00:01,000 --> 00:00:02,000\nHello Acme\n\n2\n00:00:02,000 --> 00:00:03,000\nBye\n"
+
+
+def _policies():
+    return {
+        "policy_defaults": {"target_batch_size": 5, "max_batch_size": 10, "allow_placeholder_apostrophe": True},
+        "languages": {"es": {"name": "Spanish", "cps_cap": 20}},
+    }
+
+
+def _config(tmp_path, dnt=("Acme",)):
+    src = tmp_path / "input.srt"
+    src.write_text(SRC, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    return TranslationConfig(
+        target_languages={"Spanish": "es"},
+        output_directory=out,
+        api_key="sk-test",
+        log_mode=LogMode.STANDARD,
+        mode="GUI",
+        language_policies=_policies(),
+        files=(src,),
+        dnt_terms=tuple(dnt),
+    )
+
+
+def _run(cfg):
+    return translate_srt_files(file_paths=[str(next(iter(cfg.files)))], config=cfg)
+
+
+def _factory(text, items):
+    def factory(**_kwargs):
+        class Stub:
+            def translate_file(self, *, input_filepath, output_filepath, target_lang, **_):
+                Path(output_filepath).parent.mkdir(parents=True, exist_ok=True)
+                Path(output_filepath).write_text(text, encoding="utf-8")
+                return FileOutcome("needs_review" if items else "clean", list(items), text)
+
+        return Stub()
+
+    return factory
+
+
+def test_verify_saved_file_detects_structure_and_changes(tmp_path):
+    src = tmp_path / "s.srt"
+    src.write_text(SRC, encoding="utf-8")
+    saved = tmp_path / "t.srt"
+    written = SRC.replace("Hello", "Hola")
+    saved.write_text(written, encoding="utf-8")
+    assert verify_saved_file(saved, src, written) == (True, [])
+    saved.write_text(written.replace("Bye", "Adiós"), encoding="utf-8")
+    ok, items = verify_saved_file(saved, src, written)
+    assert ok and [(i.cue_id, i.reason) for i in items] == [(2, "changed_after_write")]
+    saved.write_text(written.replace("00:00:03,000", "00:00:04,000"), encoding="utf-8")
+    assert verify_saved_file(saved, src, written)[0] is False
+
+
+def test_needs_review_list_written_and_language_not_failed(tmp_path):
+    cfg = _config(tmp_path)
+    item = ReviewItem(1, "name_moved_in", (2,), None, "Acme belongs to cue 2")
+    with patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(SRC, [item])):
+        summary = _run(cfg)
+    assert summary["failed_languages"] == []
+    assert summary["successful_languages"][0]["status"] == "needs_review"
+    assert summary["needs_review_count"] == 1
+    data = json.loads(Path(summary["needs_review_path"]).read_text(encoding="utf-8"))
+    assert data["count"] == 1
+    assert data["items"][0]["file"] == "es/input - ES.srt"
+    assert data["items"][0]["reason"] == "name_moved_in"
+
+
+def test_clean_run_writes_empty_list(tmp_path):
+    with patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(SRC, [])):
+        summary = _run(_config(tmp_path))
+    assert summary["needs_review_count"] == 0
+    assert json.loads(Path(summary["needs_review_path"]).read_text(encoding="utf-8"))["items"] == []
+
+
+def test_fixer_change_after_write_is_flagged(tmp_path):
+    leftover = SRC.replace("Hello Acme", "Hola __DNT_TERM_0__")
+    with patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(leftover, [])):
+        summary = _run(_config(tmp_path))
+    data = json.loads(Path(summary["needs_review_path"]).read_text(encoding="utf-8"))
+    assert {(i["cue_id"], i["reason"]) for i in data["items"]} == {(1, "changed_after_write")}
+    assert summary["successful_languages"][0]["status"] == "needs_review"
+
+
+def test_review_list_write_failure_is_reported(tmp_path):
+    with (
+        patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(SRC, [])),
+        patch("srt_translator.core.main._write_needs_review", side_effect=OSError("disk full")),
+    ):
+        summary = _run(_config(tmp_path))
+    assert summary["review_list_error"] == "disk full"

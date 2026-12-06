@@ -15,11 +15,20 @@ from openai import APIConnectionError, AuthenticationError, PermissionDeniedErro
 from srt_translator import __version__
 from srt_translator.core.config.language_config import LanguageConfig
 from srt_translator.core.config.models import SummaryDict, TranslationConfig
+from srt_translator.core.final_check import verify_saved_file
 from srt_translator.core.translator.fixer import SRTFixer
+from srt_translator.core.translator.integrity import FileOutcome
 from srt_translator.core.translator.translator import SRTTranslator
 
 # Do not configure logging at import time. The caller (GUI worker or CLI entrypoint)
 # is responsible for initializing logging via setup_logging().
+
+
+def _write_needs_review(batch_dir: str, items: list[dict]) -> str:
+    path = os.path.join(batch_dir, "needs_review.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "count": len(items), "items": items}, f, ensure_ascii=False, indent=2)
+    return path
 
 
 def translate_srt_files(
@@ -127,6 +136,8 @@ def translate_srt_files(
         successful_languages = []
         failed_languages = []
         cancelled = False
+        # (lang_name, lang_code, source path, output path, outcome)
+        outcomes: list[tuple[str, str, str, str, FileOutcome]] = []
 
         for lang_name, lang_code in active_target_languages.items():
             if stop_check is not None and stop_check():
@@ -186,14 +197,21 @@ def translate_srt_files(
                     os.makedirs(os.path.dirname(output_filepath), exist_ok=True)
 
                     # Translate the file
-                    translator.translate_file(
+                    outcome = translator.translate_file(
                         input_filepath=file_path,
                         output_filepath=output_filepath,
                         target_lang=lang_code,
+                        evidence_dir=os.path.join(batch_dir, "artifacts", "integrity", lang_code, file_base),
                     )
+                    outcomes.append((lang_name, lang_code, file_path, output_filepath, outcome))
 
                 successful_translations += 1
-                successful_languages.append({"language": lang_name, "code": lang_code, "status": "success"})
+                lang_status = (
+                    "needs_review"
+                    if any(o.status == "needs_review" for (_n, c, _s, _p, o) in outcomes if c == lang_code)
+                    else "success"
+                )
+                successful_languages.append({"language": lang_name, "code": lang_code, "status": lang_status})
                 logger.info("Successfully translated to %s", lang_name)
                 if on_language_done is not None:
                     try:
@@ -371,6 +389,41 @@ def translate_srt_files(
         except Exception as e:
             logger.error("Failed to run SRT fixer: %s", e)
 
+        # Final check on the saved files (after any fixer activity)
+        review_rows: list[dict] = []
+        for lang_name, lang_code, src_path, out_path, outcome in outcomes:
+            if any(e["code"] == lang_code for e in failed_languages):
+                continue  # language already failed; its partial files are not delivered
+            rel = f"{lang_code}/{os.path.basename(out_path)}"
+            ok, extra = verify_saved_file(Path(out_path), Path(src_path), outcome.written_text)
+            if not ok:
+                logger.error("Saved file failed the structural check: %s", rel)
+                successful_languages = [e for e in successful_languages if e["code"] != lang_code]
+                failed_languages.append(
+                    {
+                        "language": lang_name,
+                        "code": lang_code,
+                        "error_type": "IntegrityFailure",
+                        "message": f"saved file structure differs from source: {rel}",
+                    }
+                )
+                continue
+            items = list(outcome.review_items) + extra
+            if items:
+                for entry in successful_languages:
+                    if entry["code"] == lang_code:
+                        entry["status"] = "needs_review"
+            review_rows.extend(i.to_dict(file=rel, language=lang_code) for i in items)
+        successful_translations = len(successful_languages)
+        needs_review_path: str | None = None
+        review_list_error: str | None = None
+        try:
+            needs_review_path = _write_needs_review(batch_dir, review_rows)
+            logger.info("Cues needing review: %d (%s)", len(review_rows), needs_review_path)
+        except OSError as e:
+            review_list_error = str(e)
+            logger.error("Failed to write needs_review.json: %s", e)
+
         # Print summary - compact readable summary at end of log.
         logger.info(" === Translation Summary ===")
         logger.info("Files processed: %s", len(file_paths))
@@ -397,4 +450,7 @@ def translate_srt_files(
         "failed_languages": failed_languages,
         "batch_directory": batch_dir,  # Include batch directory for evaluation
         "cancelled": cancelled,
+        "needs_review_count": len(review_rows),
+        "needs_review_path": needs_review_path,
+        "review_list_error": review_list_error,
     }
