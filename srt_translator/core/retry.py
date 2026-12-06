@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 
+def is_quota_error(exception: Exception) -> bool:
+    """True when an OpenAI error means the account's quota or billing is exhausted.
+
+    Such errors are not transient: retrying cannot succeed, so callers re-raise them.
+    """
+    detail = str(exception).lower()
+    return "insufficient_quota" in detail or "quota" in detail or "billing" in detail
+
+
 def parse_retry_after(exception: Exception) -> float | None:
     """Return the `Retry-After` header value (in seconds) from an OpenAI
     exception's response, or None when absent or unparseable.

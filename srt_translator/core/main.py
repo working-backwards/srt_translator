@@ -16,6 +16,7 @@ from srt_translator import __version__
 from srt_translator.core.config.language_config import LanguageConfig
 from srt_translator.core.config.models import SummaryDict, TranslationConfig
 from srt_translator.core.final_check import verify_saved_file
+from srt_translator.core.retry import is_quota_error
 from srt_translator.core.translator.integrity import FileOutcome
 from srt_translator.core.translator.translator import SRTTranslator
 
@@ -265,8 +266,7 @@ def translate_srt_files(
                 continue
 
             except RateLimitError as e:
-                detail = str(e).lower()
-                if "insufficient_quota" in detail or "quota" in detail or "billing" in detail:
+                if is_quota_error(e):
                     logger.error(
                         "OpenAI quota exhausted for %s: %s",
                         lang_name,

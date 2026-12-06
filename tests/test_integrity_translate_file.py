@@ -274,3 +274,47 @@ def test_transient_errors_in_every_recovery_request_still_write_file(tmp_path):
     assert outcome.status == "needs_review"
     assert {(i.cue_id, i.reason) for i in outcome.review_items} == {(3, "name_moved_out"), (2, "name_moved_in")}
     assert "llegar a los clientes de Acme" in out.read_text(encoding="utf-8")
+
+
+def _status_error(cls, status: int, message: str):
+    import httpx
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/x")
+    return cls(message, response=httpx.Response(status, request=request), body=None)
+
+
+def test_server_error_in_recovery_keeps_best_attempt_and_continues(tmp_path):
+    from openai import InternalServerError
+
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    fixed = reply("Intentamos", "llegar a", f"clientes de {M}.")
+    server_error = _status_error(InternalServerError, 500, "server error")
+    outcome, _, calls = _run_flaky(tmp_path, [moved, server_error, fixed])
+    assert outcome.status == "clean" and len(calls) == 3
+
+
+def test_other_5xx_status_in_every_recovery_request_still_writes_file(tmp_path):
+    from openai import APIStatusError
+
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    bad_gateway = _status_error(APIStatusError, 502, "bad gateway")
+    outcome, out, calls = _run_flaky(tmp_path, [moved, bad_gateway, bad_gateway])
+    assert len(calls) == 3 and outcome.status == "needs_review"
+    assert "llegar a los clientes de Acme" in out.read_text(encoding="utf-8")
+
+
+def test_client_status_error_in_recovery_is_raised(tmp_path):
+    from openai import BadRequestError
+
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    with pytest.raises(BadRequestError):
+        _run_flaky(tmp_path, [moved, _status_error(BadRequestError, 400, "bad request")])
+
+
+def test_quota_error_in_recovery_is_raised(tmp_path):
+    from openai import RateLimitError
+
+    moved = reply("Intentamos", f"llegar a los clientes de {M}", "también.")
+    quota = _status_error(RateLimitError, 429, "You exceeded your current quota (insufficient_quota)")
+    with pytest.raises(RateLimitError):
+        _run_flaky(tmp_path, [moved, quota])

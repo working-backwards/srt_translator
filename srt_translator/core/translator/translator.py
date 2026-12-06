@@ -21,6 +21,7 @@ from typing import (
 
 from openai import (
     APIConnectionError,
+    APIStatusError,
     APITimeoutError,
     AuthenticationError,
     NotFoundError,
@@ -65,7 +66,7 @@ from srt_translator.core.constants import (
     TRANSLATION_CONNECTION_RETRY_CAP_S,
     TRANSLATION_MAX_CONNECTION_RETRIES,
 )
-from srt_translator.core.retry import compute_retry_delay, parse_retry_after
+from srt_translator.core.retry import compute_retry_delay, is_quota_error, parse_retry_after
 from srt_translator.core.translator.diagnostics import (
     MalformedProbeBudget,
     estimate_tokens,
@@ -776,7 +777,11 @@ class SRTTranslator:
                 )
             except ReplyError:
                 continue  # already saved as evidence; counts as an attempt
-            except (APIConnectionError, APITimeoutError, RateLimitError) as ex:
+            except (APIConnectionError, APITimeoutError, APIStatusError) as ex:
+                if isinstance(ex, RateLimitError) and is_quota_error(ex):
+                    raise  # quota/billing exhausted: not transient
+                if isinstance(ex, APIStatusError) and not isinstance(ex, RateLimitError) and ex.status_code < 500:
+                    raise  # client errors (auth, bad request, ...) are not transient
                 logger.warning(
                     "Recovery request %d for batch %s failed (%s); keeping best attempt",
                     attempt,
@@ -1235,9 +1240,7 @@ class SRTTranslator:
                 APITimeoutError,
                 RateLimitError,
             ) as ex:
-                detail = str(ex).lower()
-
-                if "insufficient_quota" in detail or "quota" in detail or "billing" in detail:
+                if is_quota_error(ex):
                     raise
                 transient_retry += 1
                 if transient_retry > TRANSLATION_MAX_CONNECTION_RETRIES:
