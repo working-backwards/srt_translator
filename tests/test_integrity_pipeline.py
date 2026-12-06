@@ -65,6 +65,54 @@ def test_verify_saved_file_detects_structure_and_changes(tmp_path):
     assert verify_saved_file(saved, src, written)[0] is False
 
 
+GAPPED = SRC.replace("2\n00:00:02", "4\n00:00:02")
+OFFSET = (
+    "5\n00:00:01,000 --> 00:00:02,000\nHello Acme\n\n"
+    "6\n00:00:02,000 --> 00:00:03,000\nBye\n\n"
+    "7\n00:00:03,000 --> 00:00:04,000\nAgain\n"
+)
+
+
+def _renumbered(srt_text):
+    """The translator's output: same cues and timings, renumbered 1..N."""
+    from srt_translator.core.translator.translator import parse_srt, render_srt
+
+    return render_srt(parse_srt(srt_text))
+
+
+def test_verify_saved_file_compares_by_position_for_gapped_numbering(tmp_path):
+    src = tmp_path / "s.srt"
+    src.write_text(GAPPED, encoding="utf-8")
+    saved = tmp_path / "t.srt"
+    written = _renumbered(GAPPED.replace("Hello", "Hola"))
+    saved.write_text(written, encoding="utf-8")
+    assert verify_saved_file(saved, src, written) == (True, [])
+    saved.write_text(written.replace("Bye", "Adiós"), encoding="utf-8")
+    ok, items = verify_saved_file(saved, src, written)
+    assert ok and [(i.cue_id, i.reason) for i in items] == [(4, "changed_after_write")]
+
+
+def test_verify_saved_file_reports_source_number_for_offset_numbering(tmp_path):
+    src = tmp_path / "s.srt"
+    src.write_text(OFFSET, encoding="utf-8")
+    saved = tmp_path / "t.srt"
+    written = _renumbered(OFFSET.replace("Again", "Otra __DNT_TERM_0__"))
+    saved.write_text(written, encoding="utf-8")
+    ok, items = verify_saved_file(saved, src, written)
+    assert ok and [(i.cue_id, i.reason) for i in items] == [(7, "marker_left_in_output")]
+
+
+def test_clean_run_on_gapped_source_is_success(tmp_path):
+    cfg = _config(tmp_path)
+    src = next(iter(cfg.files))
+    src.write_text(GAPPED, encoding="utf-8")
+    with patch("srt_translator.core.main.SRTTranslator", side_effect=_factory(_renumbered(GAPPED), [])):
+        summary = _run(cfg)
+    assert summary["failed_languages"] == []
+    assert summary["successful_languages"][0]["status"] == "success"
+    assert summary["needs_review_count"] == 0
+
+
 def test_needs_review_list_written_and_language_not_failed(tmp_path):
     cfg = _config(tmp_path)
     item = ReviewItem(1, "name_moved_in", (2,), None, "Acme belongs to cue 2")
