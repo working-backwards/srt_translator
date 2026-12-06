@@ -102,6 +102,16 @@ def test_verify_saved_file_reports_source_number_for_offset_numbering(tmp_path):
     assert ok and [(i.cue_id, i.reason) for i in items] == [(7, "marker_left_in_output")]
 
 
+def test_verify_saved_file_flags_garbled_leftover_marker(tmp_path):
+    src = tmp_path / "s.srt"
+    src.write_text(SRC, encoding="utf-8")
+    saved = tmp_path / "t.srt"
+    written = SRC.replace("Hello Acme", "Hola \uff3f\uff3fDNT\uff3fTERM\uff3f\uff10\uff3f\uff3f")
+    saved.write_text(written, encoding="utf-8")
+    ok, items = verify_saved_file(saved, src, written)
+    assert ok and [(i.cue_id, i.reason) for i in items] == [(1, "marker_left_in_output")]
+
+
 def test_clean_run_on_gapped_source_is_success(tmp_path):
     cfg = _config(tmp_path)
     src = next(iter(cfg.files))
