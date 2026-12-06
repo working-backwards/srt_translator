@@ -430,7 +430,7 @@ def translate_srt_files(
                     f"saved file structure differs from source: {rel}",
                 )
                 continue
-            if extra and config.error_policy == "STRICT":
+            if extra and str(config.error_policy).upper() == "STRICT":
                 logger.error("Final check found %d cue(s) needing review in %s under STRICT", len(extra), rel)
                 _fail_language(
                     successful_languages,
