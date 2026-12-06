@@ -2,7 +2,18 @@ import json
 
 import pytest
 
-from srt_translator.core.translator.integrity import ReplyError, content_problem, parse_reply
+from srt_translator.core.translator.integrity import (
+    MarkerFinding,
+    ReplyError,
+    ReviewItem,
+    batch_score,
+    check_markers,
+    content_problem,
+    describe_findings,
+    parse_reply,
+    preprocessing_conflicts,
+    restore_supported,
+)
 
 
 def _reply(items):
@@ -83,3 +94,77 @@ def test_parse_reply_rejects_generated_sentinel():
 )
 def test_content_problem(tgt, src, expected):
     assert content_problem(tgt, src) == expected
+
+
+M0, M1 = "__DNT_TERM_0__", "__DNT_TERM_1__"
+
+
+def test_check_markers_clean_batch_has_no_findings():
+    assert check_markers([f"a {M0}", "b"], [f"x {M0}", "y"]) == []
+
+
+def test_check_markers_reports_move_to_a_neighbour():
+    findings = check_markers(["a", f"b {M0}"], [f"x {M0}", "y"])
+    assert findings == [MarkerFinding("moved", "0", 1, 0)]
+
+
+def test_check_markers_reports_move_two_cues_away():
+    findings = check_markers(["a", "b", f"c {M0}"], [f"x {M0}", "y", "z"])
+    assert findings == [MarkerFinding("moved", "0", 2, 0)]
+
+
+def test_check_markers_counts_repeated_occurrences():
+    # One of two copies lost: a set comparison would miss this.
+    findings = check_markers([f"{M0} and {M0}"], [f"x {M0}"])
+    assert findings == [MarkerFinding("missing", "0", 0, None)]
+
+
+def test_check_markers_reports_extra_and_unknown():
+    findings = check_markers([f"a {M0}"], [f"x {M0} {M0} __DNT_TERM_7__"])
+    assert MarkerFinding("extra", "0", None, 0) in findings
+    assert MarkerFinding("unknown", "7", None, 0) in findings
+
+
+def test_missing_in_one_cue_balanced_by_extra_in_another_is_not_clean():
+    findings = check_markers([f"a {M0}", f"b {M1}"], ["x", f"y {M1} {M0}"])
+    assert findings  # reported as a move: never clean
+
+
+def test_batch_score_orders_hard_findings_before_moves():
+    src = ["a", f"b {M0}"]
+    moved = [f"x {M0}", "y"]
+    lost = ["x", "y"]
+    assert batch_score(src, moved, check_markers(src, moved)) == (0, 1)
+    assert batch_score(src, lost, check_markers(src, lost)) == (1, 0)
+    assert batch_score(src, ["x", ""], check_markers(src, ["x", ""])) == (2, 0)  # missing + empty
+
+
+def test_restore_supported_restores_only_source_supported_markers():
+    text = f"{M0} y __DNT_TERM_5__ z __DNT_TERM_9__"
+    out = restore_supported(text, {"0"}, {"0": "Acme", "5": "Zeta"})
+    assert out == "Acme y __DNT_TERM_5__ z __DNT_TERM_9__"
+
+
+def test_preprocessing_conflicts_detects_a_term_consumed_by_the_termbase():
+    assert preprocessing_conflicts(f"the book {M0}", "the book Understanding 波动") == ["0"]
+    assert preprocessing_conflicts(f"a {M0}", f"a {M0}") == []
+
+
+def test_describe_findings_names_items_by_request_id():
+    note = describe_findings([MarkerFinding("moved", "0", 1, 0)], [41, 42], [])
+    assert "__DNT_TERM_0__ belongs in item 42 but was placed in item 41" in note
+    assert "item 43" not in note
+    assert "was empty" in describe_findings([], [41, 42], [1])
+
+
+def test_review_item_to_dict():
+    item = ReviewItem(42, "name_moved_in", (41,), "ev.json", "Acme belongs to cue 41")
+    assert item.to_dict(file="es/a - ES.srt", language="es") == {
+        "file": "es/a - ES.srt",
+        "language": "es",
+        "cue_id": 42,
+        "reason": "name_moved_in",
+        "neighbours": [41],
+        "evidence": "ev.json",
+        "detail": "Acme belongs to cue 41",
+    }

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 PH_RE = re.compile(r"__DNT_TERM_(\d+)__")
@@ -87,3 +89,131 @@ def parse_reply(content: str, requested_ids: list[int], src_items: list[str]) ->
         if problem:
             raise ReplyError("content", f"item {pos} (id {requested_ids[pos]}): {problem}", content)
     return targets
+
+
+MAX_INTEGRITY_RECOVERY_REQUESTS = 2
+
+
+class IntegrityFailure(RuntimeError):
+    """No usable, structurally valid translation could be produced for a file."""
+
+
+@dataclass(frozen=True)
+class MarkerFinding:
+    kind: str  # "moved" | "missing" | "extra" | "unknown"
+    marker: str  # placeholder index, e.g. "3" for __DNT_TERM_3__
+    expected_at: int | None  # batch position whose source holds the occurrence
+    found_at: int | None  # batch position whose reply holds it
+
+
+def marker_counts(text: str) -> Counter[str]:
+    return Counter(PH_RE.findall(text or ""))
+
+
+def check_markers(src_items: list[str], tgt_items: list[str]) -> list[MarkerFinding]:
+    """Compare marker occurrences per cue, counting multiplicity.
+
+    Occurrences that left one cue and appeared in another are paired as "moved"
+    (in order); the rest are "missing" or "extra". A marker absent from every
+    source cue of the batch is "unknown".
+    """
+    src = [marker_counts(s) for s in src_items]
+    tgt = [marker_counts(t) for t in tgt_items]
+    src_total: Counter[str] = sum(src, Counter())
+    tgt_total: Counter[str] = sum(tgt, Counter())
+    findings: list[MarkerFinding] = []
+    for marker in sorted(set(src_total) | set(tgt_total), key=int):
+        if marker not in src_total:
+            for pos, counts in enumerate(tgt):
+                findings.extend(MarkerFinding("unknown", marker, None, pos) for _ in range(counts[marker]))
+            continue
+        short: list[int] = []
+        surplus: list[int] = []
+        for pos, (s_counts, t_counts) in enumerate(zip(src, tgt, strict=True)):
+            delta = t_counts[marker] - s_counts[marker]
+            short.extend([pos] * max(0, -delta))
+            surplus.extend([pos] * max(0, delta))
+        paired = min(len(short), len(surplus))
+        findings.extend(MarkerFinding("moved", marker, short[i], surplus[i]) for i in range(paired))
+        findings.extend(MarkerFinding("missing", marker, pos, None) for pos in short[paired:])
+        findings.extend(MarkerFinding("extra", marker, None, pos) for pos in surplus[paired:])
+    return findings
+
+
+def batch_score(src_items: list[str], tgt_items: list[str], findings: list[MarkerFinding]) -> tuple[int, int]:
+    """(missing + extra + unknown + empty cues, moved). Lower is better; (0, 0) is clean."""
+    empties = sum(1 for s, t in zip(src_items, tgt_items, strict=True) if content_problem(t, s) == "empty")
+    hard = sum(1 for f in findings if f.kind in ("missing", "extra", "unknown"))
+    moved = sum(1 for f in findings if f.kind == "moved")
+    return hard + empties, moved
+
+
+def restore_supported(text: str, supported: set[str], index_to_term: dict[str, str]) -> str:
+    """Replace markers with their terms, but only markers present in this batch's source."""
+
+    def _sub(match: re.Match[str]) -> str:
+        idx = match.group(1)
+        return index_to_term[idx] if idx in supported and idx in index_to_term else match.group(0)
+
+    return PH_RE.sub(_sub, text or "")
+
+
+def preprocessing_conflicts(dnt_only: str, preprocessed: str) -> list[str]:
+    """Markers that DNT substitution alone produces but full preprocessing lost.
+
+    `dnt_only` is the source with only DNT placeholders applied; `preprocessed` is
+    the text actually sent (termbase replacement, then DNT placeholders).
+    """
+    expected = marker_counts(dnt_only)
+    actual = marker_counts(preprocessed)
+    return sorted((m for m in expected if actual[m] < expected[m]), key=int)
+
+
+def describe_findings(findings: list[MarkerFinding], batch_ids: list[int], empty_positions: list[int]) -> str:
+    """A short correction note for a recovery request, naming items by request id."""
+    lines = ["A previous answer to this request was rejected:"]
+    for f in findings:
+        token = f"__DNT_TERM_{f.marker}__"
+        if f.kind == "moved" and f.expected_at is not None and f.found_at is not None:
+            lines.append(
+                f"- {token} belongs in item {batch_ids[f.expected_at]} but was placed in item {batch_ids[f.found_at]}."
+            )
+        elif f.kind == "missing" and f.expected_at is not None:
+            lines.append(f"- {token} is missing from item {batch_ids[f.expected_at]}.")
+        elif f.kind == "extra" and f.found_at is not None:
+            lines.append(f"- item {batch_ids[f.found_at]} has an extra {token}.")
+        elif f.found_at is not None:
+            lines.append(f"- item {batch_ids[f.found_at]} contains {token}, which is not in the input.")
+    lines.extend(f"- item {batch_ids[pos]} was empty." for pos in empty_positions)
+    lines.append(
+        "Translate every item again. Keep each placeholder in the same item as in the input, "
+        "exactly as many times as it appears there. Do not leave any item empty."
+    )
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class ReviewItem:
+    cue_id: int
+    reason: str
+    neighbours: tuple[int, ...] = ()
+    evidence: str | None = None
+    detail: str = ""
+
+    def to_dict(self, *, file: str, language: str) -> dict[str, Any]:
+        return {
+            "file": file,
+            "language": language,
+            "cue_id": self.cue_id,
+            "reason": self.reason,
+            "neighbours": list(self.neighbours),
+            "evidence": self.evidence,
+            "detail": self.detail,
+        }
+
+
+@dataclass
+class FileOutcome:
+    status: str  # "clean" | "needs_review"
+    review_items: list[ReviewItem] = field(default_factory=list)
+    written_text: str = ""
