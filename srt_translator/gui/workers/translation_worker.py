@@ -25,7 +25,6 @@ from srt_translator.core.constants import (
 # Evaluation imports (config-gated)
 from srt_translator.eval.runner import run_batch_evaluation
 
-# (Fixer now runs in core automatically)
 # Stream core logs into the GUI box safely
 from srt_translator.gui.logging_bridge import make_gui_logging_pipeline
 from srt_translator.gui.settings_manager import SettingsManager
@@ -314,7 +313,7 @@ class TranslationWorker(QObject):
                     self.translation_error.emit(get_error_details(e))
                     return
 
-            # Remember returned paths for fixer and UI
+            # Remember returned paths for the UI
             self.log_file = results.get("log_file") if results else None
             self.batch_dir = results.get("batch_dir") if results else None
 
@@ -346,10 +345,8 @@ class TranslationWorker(QObject):
                         f"Translation output{part_suffix}: " + "\n".join(chunk),
                     )
 
-            # Store results for potential fixer use
+            # Store results for the UI
             self.translation_results = results
-
-            # (Fixer runs in core automatically; nothing to do here)
 
             # Learn from this run: update adaptive popular languages
             try:
@@ -451,7 +448,7 @@ class TranslationWorker(QObject):
                 # Don't fail the translation - evaluation is optional
                 self._throttled_emit(
                     self.progress_updated,
-                    f"Evaluation failed: {e} (translation completed successfully)",
+                    f"Evaluation failed: {e} (translation status: {results.get('status', 'unknown')})",
                 )
 
             # Emit completion via signal (thread-safe)

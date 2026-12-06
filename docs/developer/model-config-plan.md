@@ -94,7 +94,7 @@ complexity, not limits imposed by OpenAI:
 | `MAX_COMPLETION_TOKENS_VALIDATE` | 16,000 | Completion budget for termbase validation; checking existing work needs less reasoning |
 | `MAX_COMPLETION_TOKENS_DIAGNOSTIC` | 160 | Output budget for diagnostic probes |
 | `MAX_COMPLETION_TOKENS_FALLBACK` | 256 | Output budget for single-string fallback calls |
-| `MAX_COMPLETION_TOKENS_TRANSLATION_BATCH` | 4,096 | **Required.** Token budget for main translation batch JSON and placeholder-fixer JSON. Do *not* use `MAX_COMPLETION_TOKENS` (120) for these paths or responses will be truncated and subtitles will be empty. |
+| `MAX_COMPLETION_TOKENS_TRANSLATION_BATCH` | 4,096 | **Required.** Token budget for main translation batch JSON. Do *not* use `MAX_COMPLETION_TOKENS` (120) for these paths or responses will be truncated and subtitles will be empty. |
 | `DEFAULT_GENERATION_MODEL` | `"gpt-5-mini"` (was `"gpt-4o-mini"`) | Swapped |
 | `DEFAULT_TRANSLATION_MODEL` | `"gpt-4o-mini"` (was `"gpt-5-mini"`) | Swapped |
 | `DEFAULT_TEMPERATURE` | 0.75 | Unchanged |
@@ -272,7 +272,7 @@ response = self.client.chat.completions.create(
 - Raise `MAX_COMPLETION_TOKENS_DNT` to 32,000
 - Raise `MAX_COMPLETION_TOKENS_TERMBASE` to 48,000
 - Add `AI_CONFIG_MAX_AGE_DAYS = 30`
-- Add `MAX_COMPLETION_TOKENS_TRANSLATION_BATCH = 4096` (for main batch and placeholder-fixer; see post-implementation note below).
+- Add `MAX_COMPLETION_TOKENS_TRANSLATION_BATCH = 4096` (for main batch and the placeholder-fixer path, which has since been removed; see post-implementation note below).
 - **Delete** `MAX_INLINE_TOKENS = 12500`
 
 ### 4. `srt_translator/gui/ai_config.py`
@@ -402,7 +402,7 @@ base["stop"] = ["]}"]   # not a capability flag — always include
 The other 4 translation call sites follow the same pattern (omitting
 `frequency_penalty`/`presence_penalty` where not applicable to the call type).
 
-**Critical:** For the *main* batch path (non-strict) and for the placeholder-fixer path,
+**Critical:** For the *main* batch path (non-strict) and for the placeholder-fixer path (since removed),
 use `MAX_COMPLETION_TOKENS_TRANSLATION_BATCH` (4096), **not** `MAX_COMPLETION_TOKENS` (120).
 Using 120 truncates the JSON response and produces empty subtitles.
 
@@ -514,7 +514,7 @@ would be safe if gpt-5-mini were used as the translation model.
 ### Post-implementation fix: translation batch token cap
 
 After wiring `build_call_params()` into the translator, the main batch path and the
-placeholder-fixer path were incorrectly given `max_completion_tokens=MAX_COMPLETION_TOKENS`
+placeholder-fixer path (since removed) were incorrectly given `max_completion_tokens=MAX_COMPLETION_TOKENS`
 (120). The main path had previously *not* set `max_completion_tokens`, so the API used
 its default. With 120, the JSON for 5–8 subtitles was truncated, parsing failed, and
 output was empty subtitles. **Fix:** Add `MAX_COMPLETION_TOKENS_TRANSLATION_BATCH = 4096`

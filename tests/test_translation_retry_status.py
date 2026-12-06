@@ -14,6 +14,7 @@ from srt_translator.core.constants import (
     TRANSLATION_CONNECTION_RETRY_CAP_S,
     TRANSLATION_MAX_CONNECTION_RETRIES,
 )
+from srt_translator.core.translator.integrity import FileOutcome
 from srt_translator.core.translator.translator import SRTTranslator
 
 # --------------------------------------------------------------------------- #
@@ -258,9 +259,14 @@ def test_translate_srt_files_threads_callback_to_srt_translator(tmp_path):
     def factory(**kwargs):
         received_kwargs.update(kwargs)
         inst = MagicMock()
-        inst.translate_file.side_effect = lambda **kw: Path(kw["output_filepath"]).parent.mkdir(
-            parents=True, exist_ok=True
-        ) or Path(kw["output_filepath"]).write_text("ok", encoding="utf-8")
+
+        def translate_file(*, input_filepath, output_filepath, target_lang, **_):
+            Path(output_filepath).parent.mkdir(parents=True, exist_ok=True)
+            text = Path(input_filepath).read_text(encoding="utf-8")
+            Path(output_filepath).write_text(text, encoding="utf-8")
+            return FileOutcome("clean", [], text)
+
+        inst.translate_file.side_effect = translate_file
         return inst
 
     with patch("srt_translator.core.main.SRTTranslator", side_effect=factory):

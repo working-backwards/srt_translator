@@ -41,6 +41,9 @@ class SummaryDict(TypedDict):
     successful_languages: list[dict[str, str]]
     failed_languages: list[dict[str, str]]
     cancelled: bool
+    needs_review_count: int
+    needs_review_path: str | None
+    review_list_error: str | None
 
 
 @dataclass(frozen=True)

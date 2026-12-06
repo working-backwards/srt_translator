@@ -39,26 +39,24 @@ def show_validation_error(parent, title: str, message: str):
     QMessageBox.warning(parent, title, message)
 
 
-def show_translation_results(parent, results: dict, *, on_open_folder=None, on_retry_failed=None):
-    """Show translation completion results dialog.
-
-    Lists the languages that succeeded and the languages that failed (grouped
-    by error type), and surfaces two action buttons per the plan's mock:
-    [Open Output Folder] and (when applicable) [Retry Failed Languages].
-    """
-    success_count = results.get("completed", 0)
-    error_count = results.get("failed", 0)
-    total_files = results.get("total_files", 0)
+def summary_message(results: dict) -> tuple[str, str]:
+    """Build the (title, body) for the results dialog. No Qt widgets needed."""
     output_directory = results.get("output_directory", "translated_srt_files")
     failed_languages = results.get("failed_languages", [])
     successful_languages = results.get("successful_languages", [])
-
-    logging.info(
-        "Success count: %s (languages), Error count: %s, Total files: %s",
-        success_count,
-        error_count,
-        total_files,
-    )
+    needs_review = results.get("needs_review_count", 0)
+    review_list_error = results.get("review_list_error")
+    if review_list_error:
+        review_line = (
+            f"{needs_review} cues need review, but the review list (needs_review.json) "
+            f"could not be written: {review_list_error}\n\n"
+        )
+    elif needs_review > 0:
+        review_line = (
+            f"Translation completed; {needs_review} cues need review. See needs_review.json in the batch folder.\n\n"
+        )
+    else:
+        review_line = ""
 
     success_codes = [item.get("code", "?") for item in successful_languages]
     success_line = (
@@ -76,17 +74,47 @@ def show_translation_results(parent, results: dict, *, on_open_folder=None, on_r
         failed_lines = [f"  - {', '.join(codes)} ({err})" for err, codes in failed_groups.items()]
         body = (
             f"Translation complete with errors.\n\n"
+            f"{review_line}"
             f"{success_line}\n\n"
             f"Failed {len(failed_languages)} languages:\n"
             + "\n".join(failed_lines)
             + f"\n\nOutput so far is in '{output_directory}'."
         )
         title = "Translation Complete with Errors"
-        icon = QMessageBox.Warning
+    elif review_list_error:
+        body = f"{review_line}{success_line}\n\nOutput files are available in '{output_directory}'."
+        title = "Translation Complete — Review List Not Saved"
+    elif needs_review > 0:
+        body = f"{review_line}{success_line}\n\nOutput files are available in '{output_directory}'."
+        title = "Translation Complete — Review Needed"
     else:
         body = f"Translation complete.\n\n{success_line}\n\nOutput files are available in '{output_directory}'."
         title = "Translation Complete"
-        icon = QMessageBox.Information
+    return title, body
+
+
+def show_translation_results(parent, results: dict, *, on_open_folder=None, on_retry_failed=None):
+    """Show translation completion results dialog.
+
+    Lists the languages that succeeded and the languages that failed (grouped
+    by error type), and surfaces two action buttons per the plan's mock:
+    [Open Output Folder] and (when applicable) [Retry Failed Languages].
+    """
+    success_count = results.get("completed", 0)
+    error_count = results.get("failed", 0)
+    total_files = results.get("total_files", 0)
+    output_directory = results.get("output_directory", "translated_srt_files")
+    failed_languages = results.get("failed_languages", [])
+
+    logging.info(
+        "Success count: %s (languages), Error count: %s, Total files: %s",
+        success_count,
+        error_count,
+        total_files,
+    )
+
+    title, body = summary_message(results)
+    icon = QMessageBox.Information if title == "Translation Complete" else QMessageBox.Warning
 
     box = QMessageBox(parent)
     box.setIcon(icon)

@@ -15,11 +15,50 @@ from openai import APIConnectionError, AuthenticationError, PermissionDeniedErro
 from srt_translator import __version__
 from srt_translator.core.config.language_config import LanguageConfig
 from srt_translator.core.config.models import SummaryDict, TranslationConfig
-from srt_translator.core.translator.fixer import SRTFixer
+from srt_translator.core.final_check import verify_saved_file
+from srt_translator.core.retry import is_quota_error
+from srt_translator.core.translator.integrity import FileOutcome
 from srt_translator.core.translator.translator import SRTTranslator
 
 # Do not configure logging at import time. The caller (GUI worker or CLI entrypoint)
 # is responsible for initializing logging via setup_logging().
+
+
+def _write_needs_review(batch_dir: str, items: list[dict]) -> str:
+    path = os.path.join(batch_dir, "needs_review.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "count": len(items), "items": items}, f, ensure_ascii=False, indent=2)
+    return path
+
+
+def _relative_evidence(evidence: str | None, batch_dir: str) -> str | None:
+    """Evidence path relative to the batch folder, with forward slashes, so a shared
+    needs_review.json does not expose local paths. None stays None."""
+    if not evidence:
+        return None
+    try:
+        return Path(os.path.relpath(evidence, batch_dir)).as_posix()
+    except ValueError:  # e.g. a different drive on Windows
+        return Path(evidence).name
+
+
+def _fail_language(
+    successful_languages: list[dict],
+    failed_languages: list[dict],
+    lang_name: str,
+    lang_code: str,
+    message: str,
+) -> None:
+    """Move a language from successful to failed after a final-check failure."""
+    successful_languages[:] = [e for e in successful_languages if e["code"] != lang_code]
+    failed_languages.append(
+        {
+            "language": lang_name,
+            "code": lang_code,
+            "error_type": "IntegrityFailure",
+            "message": message,
+        }
+    )
 
 
 def translate_srt_files(
@@ -127,6 +166,8 @@ def translate_srt_files(
         successful_languages = []
         failed_languages = []
         cancelled = False
+        # (lang_name, lang_code, source path, output path, outcome)
+        outcomes: list[tuple[str, str, str, str, FileOutcome]] = []
 
         for lang_name, lang_code in active_target_languages.items():
             if stop_check is not None and stop_check():
@@ -186,14 +227,21 @@ def translate_srt_files(
                     os.makedirs(os.path.dirname(output_filepath), exist_ok=True)
 
                     # Translate the file
-                    translator.translate_file(
+                    outcome = translator.translate_file(
                         input_filepath=file_path,
                         output_filepath=output_filepath,
                         target_lang=lang_code,
+                        evidence_dir=os.path.join(batch_dir, "artifacts", "integrity", lang_code, file_base),
                     )
+                    outcomes.append((lang_name, lang_code, file_path, output_filepath, outcome))
 
                 successful_translations += 1
-                successful_languages.append({"language": lang_name, "code": lang_code, "status": "success"})
+                lang_status = (
+                    "needs_review"
+                    if any(o.status == "needs_review" for (_n, c, _s, _p, o) in outcomes if c == lang_code)
+                    else "success"
+                )
+                successful_languages.append({"language": lang_name, "code": lang_code, "status": lang_status})
                 logger.info("Successfully translated to %s", lang_name)
                 if on_language_done is not None:
                     try:
@@ -229,8 +277,7 @@ def translate_srt_files(
                 continue
 
             except RateLimitError as e:
-                detail = str(e).lower()
-                if "insufficient_quota" in detail or "quota" in detail or "billing" in detail:
+                if is_quota_error(e):
                     logger.error(
                         "OpenAI quota exhausted for %s: %s",
                         lang_name,
@@ -355,21 +402,62 @@ def translate_srt_files(
         # Batch-level artifacts are now handled by the evaluation system
         # The core translation focuses only on translation, not artifact creation
 
-        # Run SRT fixer (post-eval, batch-wide)
-        logger.info("Running SRT fixer (post-eval, batch-wide)...")
+        # Final check on the saved files
+        review_rows: list[dict] = []
+        for lang_name, lang_code, src_path, out_path, outcome in outcomes:
+            if any(e["code"] == lang_code for e in failed_languages):
+                continue  # language already failed; its partial files are not delivered
+            rel = f"{lang_code}/{os.path.basename(out_path)}"
+            try:
+                ok, extra = verify_saved_file(Path(out_path), Path(src_path), outcome.written_text)
+            except (OSError, ValueError) as e:
+                logger.error("Final check could not read %s: %s", rel, e)
+                _fail_language(
+                    successful_languages,
+                    failed_languages,
+                    lang_name,
+                    lang_code,
+                    f"final check could not read saved file {rel}: {e}",
+                )
+                continue
+            if not ok:
+                logger.error("Saved file failed the structural check: %s", rel)
+                _fail_language(
+                    successful_languages,
+                    failed_languages,
+                    lang_name,
+                    lang_code,
+                    f"saved file structure differs from source: {rel}",
+                )
+                continue
+            if extra and str(config.error_policy).upper() == "STRICT":
+                logger.error("Final check found %d cue(s) needing review in %s under STRICT", len(extra), rel)
+                _fail_language(
+                    successful_languages,
+                    failed_languages,
+                    lang_name,
+                    lang_code,
+                    f"final check: {len(extra)} cue(s) need review in {rel} and error_policy is STRICT",
+                )
+                continue
+            items = list(outcome.review_items) + extra
+            if items:
+                for entry in successful_languages:
+                    if entry["code"] == lang_code:
+                        entry["status"] = "needs_review"
+            for i in items:
+                row = i.to_dict(file=rel, language=lang_code)
+                row["evidence"] = _relative_evidence(i.evidence, batch_dir)
+                review_rows.append(row)
+        successful_translations = len(successful_languages)
+        needs_review_path: str | None = None
+        review_list_error: str | None = None
         try:
-            # Temporarily attach file handler to fixer's logger
-            fixer_logger = logging.getLogger("srt_translator.core.translator.fixer")
-            fixer_logger.addHandler(file_handler)
-
-            fixer = SRTFixer(log_file, batch_dir)
-            fixer.scan_and_fix_placeholders(batch_dir=Path(batch_dir), dnt_terms=config.dnt_terms, dry_run=False)
-
-            # Remove file handler from fixer's logger
-            fixer_logger.removeHandler(file_handler)
-            logger.info("SRT fixer completed successfully.")
-        except Exception as e:
-            logger.error("Failed to run SRT fixer: %s", e)
+            needs_review_path = _write_needs_review(batch_dir, review_rows)
+            logger.info("Cues needing review: %d (%s)", len(review_rows), needs_review_path)
+        except OSError as e:
+            review_list_error = str(e)
+            logger.error("Failed to write needs_review.json: %s", e)
 
         # Print summary - compact readable summary at end of log.
         logger.info(" === Translation Summary ===")
@@ -397,4 +485,7 @@ def translate_srt_files(
         "failed_languages": failed_languages,
         "batch_directory": batch_dir,  # Include batch directory for evaluation
         "cancelled": cancelled,
+        "needs_review_count": len(review_rows),
+        "needs_review_path": needs_review_path,
+        "review_list_error": review_list_error,
     }

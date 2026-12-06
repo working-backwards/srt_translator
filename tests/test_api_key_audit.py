@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 from srt_translator.core.config.models import LogMode, TranslationConfig
 from srt_translator.core.main import translate_srt_files
+from srt_translator.core.translator.integrity import FileOutcome
 
 SENTINEL_API_KEY = "sk-test-SENTINEL-NEVER-LEAK-2026-05-21"
 
@@ -69,12 +70,11 @@ def _make_translator_factory():
     def factory(**_kwargs):
         inst = MagicMock()
 
-        def translate_file(*, input_filepath: str, output_filepath: str, target_lang: str):
+        def translate_file(*, input_filepath: str, output_filepath: str, target_lang: str, **_):
             Path(output_filepath).parent.mkdir(parents=True, exist_ok=True)
-            Path(output_filepath).write_text(
-                "1\n00:00:01,000 --> 00:00:02,000\nHola\n\n",
-                encoding="utf-8",
-            )
+            text = Path(input_filepath).read_text(encoding="utf-8")
+            Path(output_filepath).write_text(text, encoding="utf-8")
+            return FileOutcome("clean", [], text)
 
         inst.translate_file.side_effect = translate_file
         return inst

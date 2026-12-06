@@ -331,3 +331,90 @@ class TestCompileReport:
         (tmp_path / "ai_config.json").write_text("{}")
         with pytest.raises(ValueError, match="Invalid JSON"):
             compile_report(tmp_path)
+
+
+def _clean_file_entry():
+    return {
+        "issues_counts": {
+            "missing_translation": 0,
+            "timing_fail": 0,
+            "placeholder_mismatch": 0,
+            "parity_issue": 0,
+        },
+        "issues_detail": {
+            "missing_translation": [],
+            "timing_fail": [],
+            "placeholder_mismatch": [],
+            "parity_issue": [],
+        },
+    }
+
+
+def _needs_review_payload(count):
+    items = [
+        {
+            "file": "es/a - ES.srt",
+            "language": "es",
+            "cue_id": 3 + i,
+            "reason": "name_missing",
+            "neighbours": [],
+            "evidence": None,
+            "detail": "",
+        }
+        for i in range(count)
+    ]
+    return {"version": 1, "count": count, "items": items}
+
+
+def _write_clean_batch(tmp_path, file_name="es/a - ES.srt"):
+    """Write a clean eval report into <tmp>/artifacts and return that folder."""
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    eval_report = _make_eval_report(per_language={"es": {"files": {file_name: _clean_file_entry()}}})
+    _write_fixtures(artifacts, eval_report, _make_ai_config())
+    return artifacts
+
+
+def test_clean_batch_without_needs_review_file_is_ready(tmp_path):
+    artifacts = _write_clean_batch(tmp_path)
+    data, _ = _compile_and_load(artifacts)
+    assert data["decision"] == "pass"
+    assert data["file_status"]["es"]["es/a - ES.srt"] == "ready"
+    assert data["needs_review"] == {"count": 0, "path": None}
+
+
+def test_needs_review_list_blocks_ready_verdict(tmp_path):
+    artifacts = _write_clean_batch(tmp_path)
+    (tmp_path / "needs_review.json").write_text(json.dumps(_needs_review_payload(2)), encoding="utf-8")
+    data, _ = _compile_and_load(artifacts)
+    assert data["decision"] == "review"
+    assert "2 cues need review" in data["one_liner"]
+    assert "ready to use" not in data["one_liner"]
+    assert data["needs_review"] == {"count": 2, "path": "needs_review.json"}
+    assert data["file_status"]["es"]["es/a - ES.srt"] == "review"
+
+
+def test_needs_review_matches_windows_separator_file_keys(tmp_path):
+    # Eval keys use the OS separator (backslash on Windows); needs_review.json always uses "/".
+    artifacts = _write_clean_batch(tmp_path, file_name="es\\a - ES.srt")
+    (tmp_path / "needs_review.json").write_text(json.dumps(_needs_review_payload(1)), encoding="utf-8")
+    data, _ = _compile_and_load(artifacts)
+    assert data["file_status"]["es"]["es\\a - ES.srt"] == "review"
+
+
+def test_needs_review_only_downgrades_listed_files(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    per_language = {"es": {"files": {"es/a - ES.srt": _clean_file_entry(), "es/b - ES.srt": _clean_file_entry()}}}
+    _write_fixtures(artifacts, _make_eval_report(per_language=per_language), _make_ai_config())
+    (tmp_path / "needs_review.json").write_text(json.dumps(_needs_review_payload(1)), encoding="utf-8")
+    data, _ = _compile_and_load(artifacts)
+    assert data["file_status"]["es"]["es/a - ES.srt"] == "review"
+    assert data["file_status"]["es"]["es/b - ES.srt"] == "ready"
+
+
+def test_malformed_needs_review_file_raises(tmp_path):
+    artifacts = _write_clean_batch(tmp_path)
+    (tmp_path / "needs_review.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        compile_report(artifacts)

@@ -14,6 +14,7 @@ def build_translation_prompt(
     item_count: int,
     strict: bool = False,
     is_chinese: bool = False,
+    recovery_note: str = "",
 ) -> tuple[str, str]:
     """Build the main translation system + user prompts.
 
@@ -21,11 +22,14 @@ def build_translation_prompt(
         target_lang: Target language code (e.g. "zh-Hans").
         tone: Tone setting (e.g. "formal").
         tone_hint: Language-specific tone hint, or None.
-        termbase_block: Pre-formatted termbase block string.
+        termbase_block: Pre-formatted termbase block string. An empty or "(none)"
+            block omits the TERMINOLOGY section entirely.
         rendered_items: Pre-rendered input items string.
         item_count: Number of source items in the batch.
         strict: Whether to add anti-repetition constraint.
         is_chinese: Whether target_lang is Chinese (for system-level tone hint).
+        recovery_note: Optional correction note placed before the input items
+            (used by recovery requests after a rejected reply).
 
     Returns:
         (system_prompt, user_prompt) tuple.
@@ -47,6 +51,14 @@ def build_translation_prompt(
     if tone_hint:
         tone_section += f"\nLANG_HINT ({target_lang}): {tone_hint}\n"
 
+    if termbase_block and termbase_block != "(none)":
+        terminology_section = (
+            f"TERMINOLOGY:\nUse these business term mappings when present (source → target):\n{termbase_block}\n\n"
+        )
+    else:
+        terminology_section = ""
+    recovery_section = f"CORRECTION REQUIRED:\n{recovery_note}\n\n" if recovery_note else ""
+
     # The translation rules here preserve the core behavior you've tuned:
     user_prompt = f"""Translate each item to {target_lang}. Keep 1:1 count and order.
 
@@ -61,11 +73,7 @@ IMPORTANT SUBTITLE TRANSLATION RULES (MUST FOLLOW):
 - Do NOT improve grammar beyond what is necessary for understanding.
 - Keep translation length close to the input (no expansion).
 
-TERMINOLOGY:
-Use these business term mappings when present (source → target). If "(none)", ignore:
-{termbase_block}
-
-DNT PLACEHOLDERS:
+{terminology_section}DNT PLACEHOLDERS:
 - If you see placeholders like __DNT_TERM_7__, keep them EXACTLY as written.
 - Do not invent or drop placeholders.
 - Never invent __DNT_TERM_n__ placeholders. Only preserve those already present in the input.
@@ -82,7 +90,7 @@ STYLE:
 - No added/removed content.
 
 {tone_section}
-INPUT ITEMS:
+{recovery_section}INPUT ITEMS:
 {rendered_items}
 """
 
@@ -119,35 +127,3 @@ def build_single_string_fallback_prompt(
         f"TEXT:\n{src_text}\n"
     )
     return sys, usr
-
-
-def build_placeholder_fixer_prompt(
-    *,
-    allowed_placeholders: list[str],
-    rendered_src: str,
-    rendered_tgt: str,
-) -> tuple[str, str]:
-    """Build the placeholder fixer prompts.
-
-    Args:
-        allowed_placeholders: List of allowed placeholder strings.
-        rendered_src: Pre-rendered source items string.
-        rendered_tgt: Pre-rendered target items string.
-
-    Returns:
-        (system_prompt, user_prompt) tuple.
-    """
-    sys = "You are a strict placeholder fixer. Do not translate; only adjust placeholders."
-    prompt = f"""Fix placeholders ONLY. Do not change wording except to:
-- Remove any placeholders NOT in this allowed list: {allowed_placeholders}
-- If a source item contains a placeholder, the same placeholder MUST appear in that target item.
-- Keep the same number of items, same ids, same order.
-- Return JSON ONLY: {{"items":[{{"id":<int>,"tgt":"..."}}, ...]}}
-
-SOURCE ITEMS:
-{rendered_src}
-
-TARGET ITEMS (TO FIX):
-{rendered_tgt}
-"""
-    return sys, prompt

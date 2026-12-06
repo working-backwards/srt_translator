@@ -94,12 +94,15 @@ def build_eval_html(report_path: Path, out_path: Path | None = None) -> Path:
         file_status = report_data["file_status"]
         kpis = report_data["kpis"]
         lexicons = report_data["lexicons"]
+        needs_review_count = (report_data.get("needs_review") or {}).get("count", 0)
 
         # Map decision level to emoji
         icon = {"pass": "✅", "review": "⚠️", "fail": "❌"}.get(decision, "⚠️")  # nosec B105
 
         # Generate HTML
-        html_content = _generate_html(icon, one_liner, punch_list, file_status, kpis, lexicons, css_text)
+        html_content = _generate_html(
+            icon, one_liner, punch_list, file_status, kpis, lexicons, css_text, needs_review_count
+        )
 
         # Write the file
         out_path.write_text(html_content, encoding="utf-8")
@@ -119,6 +122,7 @@ def _generate_html(
     kpis: dict[str, Any],
     lexicons: dict[str, Any],
     css_text: str,
+    needs_review_count: int = 0,
 ) -> str:
     """Generate the complete HTML content."""
     html = []
@@ -219,8 +223,14 @@ def _generate_html(
     else:
         # No issues found
         html.append('<div class="punch-list-section">')
-        html.append("<h2>✅ No Issues Found</h2>")
-        html.append("<p>Everything looks great! Your translated files are ready to use.</p>")
+        if needs_review_count:
+            html.append("<h2>⚠️ Cues Need Review</h2>")
+            html.append(
+                f"<p>⚠️ Translation completed; {needs_review_count} cues need review. See needs_review.json.</p>"
+            )
+        else:
+            html.append("<h2>✅ No Issues Found</h2>")
+            html.append("<p>Everything looks great! Your translated files are ready to use.</p>")
         html.append("</div>")
 
     # 3. File Status by Language

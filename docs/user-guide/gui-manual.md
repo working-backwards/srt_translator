@@ -663,7 +663,7 @@ The application will validate your files and show any format issues in the log.
 
 ### Where can I find log files for troubleshooting?
 
-The application creates detailed log files in your output directory that you can check if something goes wrong. These log files are automatically generated alongside your translated SRT files and contain detailed information about what happened during translation, including any errors or issues that the automatic fixer addressed.
+The application creates detailed log files in your output directory that you can check if something goes wrong. These log files are automatically generated alongside your translated SRT files and contain detailed information about what happened during translation, including any errors or issues found. Cues that need a look are listed in `needs_review.json` in the batch folder.
 
 The output directory contains:
 - **Translated SRT files** - Your main results

@@ -14,7 +14,6 @@ from srt_translator.prompts.diagnostics import (
     build_oversize_probe_question,
 )
 from srt_translator.prompts.translation import (
-    build_placeholder_fixer_prompt,
     build_single_string_fallback_prompt,
     build_translation_prompt,
 )
@@ -25,7 +24,6 @@ __all__ = [
     "build_malformed_json_probe",
     "build_oversize_diagnostic_system_prompt",
     "build_oversize_probe_question",
-    "build_placeholder_fixer_prompt",
     "build_single_language_termbase_prompt",
     "build_single_string_fallback_prompt",
     "build_top_up_extraction_prompt",

@@ -34,8 +34,9 @@ This page documents the **actual** end-to-end pipeline the app runs **today** us
      - CPS cap warning (warn-only, no trimming)
             │
             ▼
-  5) Post Checks (Fixer)
-     - Placeholder restoration (__DNT_TERM_N__ → original terms)
+  5) Final Check (per saved file)
+     - Re-reads the saved SRT and compares it with the source cue by cue
+     - Lists any leftover placeholder in needs_review.json
             │
             ▼
   6) Artifacts + Output SRT
@@ -114,7 +115,7 @@ The system preserves the model's translation output exactly as returned. CPS vio
 
 ## Post-Translation Checks
 
-- **Fixer** runs (placeholder restoration) — replaces `__DNT_TERM_N__` placeholders with original DNT terms.
+- **Final check** re-reads each saved SRT and compares it with the source by cue position. Placeholders were already restored to the original DNT terms by the translator; any placeholder still in the output, and any cue changed after the translator wrote it, is listed in `needs_review.json`.
 - **Artifacts** saved: `ai_config.json`, `dnt.json`, `termbase.json`, and the final SRT files.
 
 ---
