@@ -169,11 +169,22 @@ def test_one_of_two_repeated_names_lost_is_flagged(tmp_path):
     assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(1, "name_missing")]
 
 
-def test_unknown_marker_is_left_visible_and_flagged(tmp_path):
+def test_unknown_marker_is_removed_and_flagged(tmp_path):
     bad = reply("Intentamos", "llegar a", f"clientes de {M} __DNT_TERM_7__.")
     outcome, out, _ = run_file(tmp_path, [bad, bad, bad])
-    assert (3, "unknown_marker") in {(i.cue_id, i.reason) for i in outcome.review_items}
-    assert "__DNT_TERM_7__" in out.read_text(encoding="utf-8")
+    items = {(i.cue_id, i.reason): i for i in outcome.review_items}
+    assert items[(3, "unknown_marker")].detail == "__DNT_TERM_7__ is not in the source; removed"
+    written = out.read_text(encoding="utf-8")
+    assert "__DNT_TERM_7__" not in written
+    assert "clientes de Acme." in written and "Intentamos" in written and "llegar a" in written
+
+
+def test_cue_left_empty_by_marker_removal_is_flagged_empty_after_retries(tmp_path):
+    bad = reply("Intentamos", "__DNT_TERM_7__", f"clientes de {M}.")
+    outcome, out, _ = run_file(tmp_path, [bad, bad, bad])
+    reasons = {(i.cue_id, i.reason) for i in outcome.review_items}
+    assert (2, "unknown_marker") in reasons and (2, "empty_after_retries") in reasons
+    assert "__DNT_TERM_7__" not in out.read_text(encoding="utf-8")
 
 
 def test_isolated_empty_cue_after_retries_is_written_and_flagged(tmp_path, monkeypatch):

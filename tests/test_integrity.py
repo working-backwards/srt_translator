@@ -13,6 +13,7 @@ from srt_translator.core.translator.integrity import (
     normalize_markers,
     parse_reply,
     preprocessing_conflicts,
+    remove_unsupported,
     restore_supported,
 )
 
@@ -204,3 +205,30 @@ def test_normalize_markers_leaves_canonical_markers_unchanged():
 )
 def test_normalize_markers_leaves_ordinary_text_unchanged(text):
     assert normalize_markers(text) == text
+
+
+def test_remove_unsupported_drops_out_of_range_marker_and_tidies_spacing():
+    assert remove_unsupported("Hello __DNT_TERM_7__ world.", {"0"}) == "Hello world."
+    assert remove_unsupported("Hello world __DNT_TERM_7__.", {"0"}) == "Hello world."
+    assert remove_unsupported("__DNT_TERM_7__ Hello there", {"0"}) == "Hello there"
+
+
+def test_remove_unsupported_handles_chinese_text():
+    assert remove_unsupported("我们 __DNT_TERM_7__ 的客户。", {"0"}) == "我们 的客户。"
+    assert remove_unsupported("客户 __DNT_TERM_7__。", {"0"}) == "客户。"
+
+
+def test_remove_unsupported_keeps_supported_markers():
+    text = "A __DNT_TERM_0__ and __DNT_TERM_7__ end."
+    assert remove_unsupported(text, {"0"}) == "A __DNT_TERM_0__ and end."
+    assert remove_unsupported("A __DNT_TERM_0__ end.", {"0"}) == "A __DNT_TERM_0__ end."
+
+
+def test_remove_unsupported_returns_text_without_removals_unchanged():
+    assert remove_unsupported("No  markers   here .", set()) == "No  markers   here ."
+    assert remove_unsupported("  Keep  __DNT_TERM_0__  spaces ", {"0"}) == "  Keep  __DNT_TERM_0__  spaces "
+    assert remove_unsupported("", {"0"}) == ""
+
+
+def test_remove_unsupported_cue_with_only_an_invented_marker_becomes_empty():
+    assert remove_unsupported("__DNT_TERM_7__", set()) == ""

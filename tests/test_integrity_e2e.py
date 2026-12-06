@@ -82,23 +82,19 @@ def _cue_text(delivered: Path, position: int) -> str:
     return parse_srt(delivered.read_text(encoding="utf-8"))[position].text
 
 
-def test_invented_marker_is_kept_visible_and_flagged(tmp_path):
+def test_invented_marker_is_removed_and_flagged(tmp_path):
     targets = {5: "Intentamos", 6: "llegar a", 7: f"clientes de {M} __DNT_TERM_7__."}
     summary, delivered, review, calls = _run(tmp_path, SRC_567, targets)
 
     assert summary["failed_languages"] == []
     assert summary["successful_languages"][0]["status"] == "needs_review"
     assert len(calls) == 3  # first attempt + 2 recovery requests
-    assert "__DNT_TERM_7__" in delivered.read_text(encoding="utf-8")
-    assert _cue_text(delivered, 2) == "clientes de Acme __DNT_TERM_7__."
+    assert "__DNT_TERM_" not in delivered.read_text(encoding="utf-8")
+    assert _cue_text(delivered, 2) == "clientes de Acme."
 
-    reasons = {(i["cue_id"], i["reason"]) for i in review["items"]}
-    assert reasons == {(7, "unknown_marker"), (7, "marker_left_in_output")}
-    # "left as is" must be true of the delivered file
-    for item in review["items"]:
-        if "left as is" in item["detail"]:
-            marker = item["detail"].split()[0]
-            assert marker in delivered.read_text(encoding="utf-8")
+    assert {(i["cue_id"], i["reason"]) for i in review["items"]} == {(7, "unknown_marker")}
+    (item,) = review["items"]
+    assert item["detail"] == "__DNT_TERM_7__ is not in the source; removed"
 
 
 def test_gapped_numbering_with_clean_replies_is_success(tmp_path):

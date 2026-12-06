@@ -198,6 +198,35 @@ def restore_supported(text: str, supported: set[str], index_to_term: dict[str, s
     return PH_RE.sub(_sub, text or "")
 
 
+_SPACE_RUN_RE = re.compile(r" {2,}")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r" +(?=[.,;:!?\u3002\uFF0C\uFF1B\uFF1A\uFF01\uFF1F\u3001])")
+
+
+def remove_unsupported(text: str, supported: set[str]) -> str:
+    """Remove canonical markers whose index is not in `supported`, then tidy the gap.
+
+    Text that holds no removed marker is returned unchanged. Otherwise runs of
+    spaces collapse to one, a space left before punctuation is dropped, and the
+    ends are stripped.
+    """
+    text = text or ""
+    removed = False
+
+    def _sub(match: re.Match[str]) -> str:
+        nonlocal removed
+        if match.group(1) in supported:
+            return match.group(0)
+        removed = True
+        return ""
+
+    out = PH_RE.sub(_sub, text)
+    if not removed:
+        return text
+    out = _SPACE_RUN_RE.sub(" ", out)
+    out = _SPACE_BEFORE_PUNCT_RE.sub("", out)
+    return out.strip()
+
+
 def preprocessing_conflicts(dnt_only: str, preprocessed: str) -> list[str]:
     """Markers that DNT substitution alone produces but full preprocessing lost.
 

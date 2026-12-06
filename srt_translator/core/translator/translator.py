@@ -90,6 +90,7 @@ from srt_translator.core.translator.integrity import (
     normalize_markers,
     parse_reply,
     preprocessing_conflicts,
+    remove_unsupported,
     restore_supported,
 )
 from srt_translator.core.translator.subtitle_formatter import format_subtitle_text
@@ -708,9 +709,10 @@ class SRTTranslator:
             best, findings, evidence = self._recover_batch(
                 src_items=src_items, tgt_texts=first, batch_ids=ids, target_lang=target_lang, logger=batch_logger
             )
-            review.extend(self._review_items(batch, src_items, best, findings, evidence, index_to_term, neighbours))
             supported = set(sum((marker_counts(s) for s in src_items), Counter()))
-            restored = [restore_supported(t, supported, index_to_term) for t in best]
+            restored = [remove_unsupported(restore_supported(t, supported, index_to_term), supported) for t in best]
+            # Empty-cue flags use the final texts, so a cue emptied by removing an invented marker is flagged.
+            review.extend(self._review_items(batch, src_items, restored, findings, evidence, index_to_term, neighbours))
             all_tgt_subs.extend(
                 _format_and_append_subtitles(batch=batch, tgt_texts=restored, target_lang=target_lang, cps_cap=cps_cap)
             )
@@ -850,7 +852,7 @@ class SRTTranslator:
                         "unknown_marker",
                         neighbours(cue),
                         evidence,
-                        f"__DNT_TERM_{f.marker}__ is not in the source; left as is",
+                        f"__DNT_TERM_{f.marker}__ is not in the source; removed",
                     )
                 )
         for sub, src, tgt in zip(batch, src_items, tgt_texts, strict=True):

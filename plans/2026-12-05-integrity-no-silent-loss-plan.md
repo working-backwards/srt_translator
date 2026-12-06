@@ -21,6 +21,8 @@
 - **`error_policy`:** under `STRICT`, any review item raises `IntegrityFailure`. `BOUNDED` and `DEV` produce `needs_review`. No policy deletes markers.
 - **Deferred, not in this PR:** an integrity manifest, the report-schema redesign, hashes, atomic writes, spend gating and the single-cue fallback.
 - **Commit style:** conventional commits; end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+
+Owner decision (2026-12-05): a marker whose name is not in the batch's source (an invented marker) is removed automatically and still listed in `needs_review.json`. Markers of real protected names are never removed.
 - **Branch:** `fix/integrity-no-silent-loss`. Merge through a PR reviewed by the external reviewer.
 
 ## File map
