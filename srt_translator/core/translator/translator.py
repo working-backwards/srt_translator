@@ -73,6 +73,8 @@ from srt_translator.core.translator.diagnostics import (
     probe_malformed_json_with_translator,
     snip,
 )
+from srt_translator.core.translator.evidence import EvidenceRecorder
+from srt_translator.core.translator.integrity import ReplyError, content_problem, parse_reply
 from srt_translator.core.translator.subtitle_formatter import format_subtitle_text
 from srt_translator.core.translator.term_handler import TermHandler, ensure_flat_termbase
 from srt_translator.core.utils.log_types import LoggerLike
@@ -447,6 +449,7 @@ class SRTTranslator:
         self._model_invalid = False
         self.retry_status_callback = retry_status_callback
         self.stop_check = stop_check
+        self._evidence: EvidenceRecorder | None = None
 
     def _strict_retry_kwargs(self, src_items: list[str]) -> dict[str, Any]:
         """
@@ -990,6 +993,7 @@ class SRTTranslator:
         termbase: Mapping[str, str],
         batch_ids: list[int],
         strict: bool = False,
+        recovery_note: str = "",
     ) -> list[dict[str, Any]]:
         """
         Ask for JSON ONLY: {"items":[{"id":<int>,"tgt":"..."}]}
@@ -1020,6 +1024,7 @@ class SRTTranslator:
             item_count=len(src_items),
             strict=strict,
             is_chinese=target_lang.lower().startswith("zh"),
+            recovery_note=recovery_note,
         )
 
         # Prepare the messages payload for logging (typed for mypy)
@@ -1141,122 +1146,80 @@ class SRTTranslator:
         )
 
         try:
-            data = json.loads(content)
-            items = data.get("items", [])
-            # Normalize ids to int; ensure shape
-            norm = []
-            for obj in items:
-                oid = obj.get("id")
-                if isinstance(oid, str) and oid.isdigit():
-                    oid = int(oid)
-                norm.append({"id": oid, "tgt": obj.get("tgt", "")})
-
-            # Log the parsed items for verification
-            self.logger.debug(
-                "Parsed %d items from AI response: %s",
-                len(norm),
-                [
-                    {
-                        "id": item["id"],
-                        "tgt": (item["tgt"][:50] + "..." if len(item["tgt"]) > 50 else item["tgt"]),
-                    }
-                    for item in norm
-                ],
+            targets = parse_reply(content, list(batch_ids), list(src_items))
+        except ReplyError as err:
+            evidence = self._record_evidence(
+                "rejected-reply",
+                {
+                    "kind": err.kind,
+                    "detail": err.detail,
+                    "ids": list(batch_ids),
+                    "source_items": list(src_items),
+                    "raw_reply": content,
+                },
             )
-
-            # Lightweight degeneracy check per item (advisory; retry paths already exist)
-            bad = []
-            for i, (src, out) in enumerate(zip(src_items, norm, strict=True)):
-                tgt = (out or {}).get("tgt", "")
-                if not tgt:
-                    continue
-                if looks_like_repetitive_loop(tgt):
-                    bad.append((i, "repetitive_loop"))
-                    continue
-
-                if estimate_tokens(tgt) < MIN_TRANSLATION_TOKEN_RATIO * max(1, estimate_tokens(src or "")):
-                    bad.append((i, "under_ratio"))
-
-                # 2.8× is conservative; adjust later per language if needed
-                if estimate_tokens(tgt) >= MAX_TRANSLATION_TOKEN_RATIO * max(1, estimate_tokens(src or "")):
-                    bad.append((i, "oversize_ratio"))
-            if bad:
-                self.logger.debug(
-                    "Degenerate outputs detected (lang=%s, ids=%s, bad=%s)",
-                    target_lang,
-                    batch_ids,
-                    bad,
+            self.logger.warning("Rejected model reply (%s): %s [evidence: %s]", err.kind, err.detail, evidence or "-")
+            if err.kind == "json_decode":
+                self._probe_malformed_json(
+                    content=content, src_items=src_items, batch_ids=batch_ids, target_lang=target_lang
                 )
-
-            # (Removed) legacy logger-based oversize probe; translator already ran a direct probe above.
-
-            return norm
-        except Exception:
-            if self.logger.isEnabledFor(logging.DEBUG):
-                self.logger.debug(
-                    "Translation failure - payload and raw response captured for DEBUG (lang=%s, items=%d).",
-                    target_lang,
-                    len(src_items),
-                )
-            # Diagnostics: token estimates + repetition hint + one-time probe
-            try:
-                payload_text = f"System: {system_prompt}\nUser: {user_prompt}"
-                prompt_tokens = estimate_tokens(payload_text)
-                response_tokens = estimate_tokens(content or "")
-                self.logger.debug(
-                    "Diag: token_est prompt=%d, response=%d, total≈%d (chars: prompt=%d, response=%d)",
-                    prompt_tokens,
-                    response_tokens,
-                    prompt_tokens + response_tokens,
-                    len(payload_text),
-                    len(content or ""),
-                )
-                hint_class = "repetitive_token_loop" if looks_like_repetitive_loop(content or "") else "unknown"
-                file_base = "?"
-                if isinstance(self.logger, logging.LoggerAdapter):
+                if len(src_items) == 1:
                     try:
-                        extra_map = cast(Mapping[str, object], getattr(self.logger, "extra", {}))
-                        file_base = str(extra_map.get("file", "?"))
-                    except Exception:
-                        file_base = "?"
-                # Call the AI probe to understand what went wrong
-                source_text = "\n".join([f"{i + 1}) {src}" for i, src in enumerate(src_items)])
-                probe_malformed_json_with_translator(
-                    translator=self,
-                    budget=self._probe_budget,
-                    file_base=file_base,
-                    lang=target_lang,
-                    batch_ids=batch_ids[:DIAG_MAX_PROBE_BATCH_IDS],
-                    raw_excerpt=(content or "")[:DIAG_RESPONSE_PREVIEW_CHARS],
-                    hint_class=hint_class,
-                    source_text=source_text,
-                )
-            except Exception as diag_ex:
-                self.logger.debug("Diagnostics capture skipped: %s", diag_ex)
+                        fallback_txt = self._translate_single_string_fallback(
+                            _src_text=src_items[0], target_lang=target_lang, termbase_block=termbase_block
+                        )
+                    except Exception as fallback_ex:
+                        self.logger.debug("Plain-string fallback failed: %s", fallback_ex)
+                    else:
+                        if content_problem(fallback_txt, src_items[0]) is None:
+                            return [{"id": batch_ids[0], "tgt": fallback_txt}]
+            raise
 
-            # LAST-CHANCE FALLBACK:
-            # If strict retry still produced malformed/partial JSON and there is only ONE item,
-            # ask once for a plain string and wrap it into the expected JSON structure.
-            if len(src_items) == 1:
-                try:
-                    self.logger.debug(
-                        "Attempting plain-string fallback for single item (lang=%s, id=%s).",
-                        target_lang,
-                        (batch_ids[0] if batch_ids else "?"),
-                    )
-                    fallback_txt = self._translate_single_string_fallback(
-                        _src_text=src_items[0],
-                        target_lang=target_lang,
-                        termbase_block=termbase_block,
-                    )
-                    wrapped = [{"id": (batch_ids[0] if batch_ids else 1), "tgt": fallback_txt}]
-                    return wrapped
-                except Exception as _fallback_ex:
-                    self.logger.debug("Plain-string fallback failed: %s", _fallback_ex)
+        norm = [{"id": i, "tgt": t} for i, t in zip(batch_ids, targets, strict=True)]
+        bad = []
+        for i, (src, tgt) in enumerate(zip(src_items, targets, strict=True)):
+            if not tgt:
+                continue
+            if looks_like_repetitive_loop(tgt):
+                bad.append((i, "repetitive_loop"))
+                continue
+            if estimate_tokens(tgt) < MIN_TRANSLATION_TOKEN_RATIO * max(1, estimate_tokens(src or "")):
+                bad.append((i, "under_ratio"))
+            if estimate_tokens(tgt) >= MAX_TRANSLATION_TOKEN_RATIO * max(1, estimate_tokens(src or "")):
+                bad.append((i, "oversize_ratio"))
+        if bad:
+            self.logger.debug("Degenerate outputs detected (lang=%s, ids=%s, bad=%s)", target_lang, batch_ids, bad)
+        return norm
 
-            # Otherwise, let shape-lock handle it as before.
-            self.logger.error("Translation model did not return JSON; cannot recover without shape lock.")
-            raise RuntimeError("Translation failed: translation model did not return valid JSON format") from None
+    def _probe_malformed_json(
+        self, *, content: str, src_items: list[str], batch_ids: list[int], target_lang: str
+    ) -> None:
+        """Budgeted advisory probe for undecodable JSON only (never for validation failures)."""
+        try:
+            hint_class = "repetitive_token_loop" if looks_like_repetitive_loop(content or "") else "unknown"
+            file_base = "?"
+            if isinstance(self.logger, logging.LoggerAdapter):
+                extra_map = cast(Mapping[str, object], getattr(self.logger, "extra", {}))
+                file_base = str(extra_map.get("file", "?"))
+            source_text = "\n".join([f"{i + 1}) {src}" for i, src in enumerate(src_items)])
+            probe_malformed_json_with_translator(
+                translator=self,
+                budget=self._probe_budget,
+                file_base=file_base,
+                lang=target_lang,
+                batch_ids=batch_ids[:DIAG_MAX_PROBE_BATCH_IDS],
+                raw_excerpt=(content or "")[:DIAG_RESPONSE_PREVIEW_CHARS],
+                hint_class=hint_class,
+                source_text=source_text,
+            )
+        except Exception as diag_ex:
+            self.logger.debug("Diagnostics capture skipped: %s", diag_ex)
+
+    def _record_evidence(self, label: str, payload: dict[str, Any]) -> str | None:
+        """Save evidence when a recorder is set. A write failure propagates (visible failure)."""
+        if self._evidence is None:
+            return None
+        return self._evidence.record(label, payload)
 
     def _translate_single_string_fallback(
         self, *, _src_text: str, target_lang: str, termbase_block: str = "(none)"
@@ -1501,19 +1464,8 @@ class SRTTranslator:
                     batch_ids=seg_ids,
                     strict=strict,
                 )
-                if len(items) != len(seg_src):
-                    raise RuntimeError(f"Count mismatch: expected {len(seg_src)} got {len(items)}")
-
-                # Success: place into results
                 for offset, obj in enumerate(items):
-                    tgt = (obj.get("tgt") or "").strip()
-
-                    if _is_invalid_translation(tgt, src=seg_src[offset]):
-                        raise RuntimeError(f"Invalid translation at cue id={seg_ids[offset]}: {tgt!r}")
-                    results[start + offset] = {
-                        "id": obj.get("id"),
-                        "tgt": obj.get("tgt", ""),
-                    }
+                    results[start + offset] = {"id": obj["id"], "tgt": obj["tgt"]}
                 self._consecutive_decode_failures = 0  # reset breaker on success
                 transient_retry = 0
                 self._emit_retry_status("")
