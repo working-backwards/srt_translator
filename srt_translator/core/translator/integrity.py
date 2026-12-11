@@ -247,17 +247,6 @@ def remove_unsupported(text: str, supported: set[str]) -> str:
     return out.strip() if touched_end else out
 
 
-def preprocessing_conflicts(dnt_only: str, preprocessed: str) -> list[str]:
-    """Markers that DNT substitution alone produces but full preprocessing lost.
-
-    `dnt_only` is the source with only DNT placeholders applied; `preprocessed` is
-    the text actually sent (termbase replacement, then DNT placeholders).
-    """
-    expected = marker_counts(dnt_only)
-    actual = marker_counts(preprocessed)
-    return sorted((m for m in expected if actual[m] < expected[m]), key=int)
-
-
 def describe_findings(findings: list[MarkerFinding], batch_ids: list[int], empty_positions: list[int]) -> str:
     """A short correction note for a recovery request, naming items by request id."""
     lines = ["A previous answer to this request was rejected:"]

@@ -89,7 +89,6 @@ from srt_translator.core.translator.integrity import (
     marker_counts,
     normalize_markers,
     parse_reply,
-    preprocessing_conflicts,
     remove_unsupported,
     restore_supported,
 )
@@ -223,9 +222,8 @@ def _glossary_pattern(term: str, english_suffixes: bool) -> Pattern[str]:
     start and end at a word boundary. With ``english_suffixes`` (English sources only), an
     optional plural ending "s" or "es" may follow: "processes" matches "process",
     "processor" does not. Otherwise only the exact phrase matches, because the app does
-    not assume an English source. Possessives never get here: find-and-replace already
-    matches the singular before an apostrophe. Irregular plurals and hyphen variants are
-    not handled.
+    not assume an English source. A possessive ("center's") matches like the singular.
+    Irregular plurals and hyphen variants are not handled.
     """
     words = [re.escape(w) for w in term.split()]
     suffix = r"(?:s|es)?" if english_suffixes else ""
@@ -242,9 +240,9 @@ def build_termbase_block(
 
     Args:
         termbase: One language's flat ``{source_term: target_term}`` mapping.
-        src_items: The batch's source texts AFTER termbase substitution and DNT
-            placeholders. A term the find-and-replace already handled is no longer
-            present and is not repeated.
+        src_items: The batch's source texts as sent to the model (DNT placeholders
+            applied; the termbase never changes them). A term inside a protected
+            (DNT) phrase has become a placeholder and is not listed.
         english_source: True only when the detected source language is English;
             enables the plural endings "s"/"es". Unknown or mixed sources: False.
 
@@ -682,20 +680,6 @@ class SRTTranslator:
                 ids,
             )
             src_items = [self.term_handler.apply_all(s.text) for s in batch]
-            for sub, prepared in zip(batch, src_items, strict=True):
-                lost = preprocessing_conflicts(self.term_handler.apply_dnt_placeholders(sub.text), prepared)
-                if lost:
-                    names = ", ".join(index_to_term.get(m, m) for m in lost)
-                    batch_logger.warning("Termbase replaced protected term(s) in cue %s: %s", sub.idx, names)
-                    review.append(
-                        ReviewItem(
-                            sub.idx,
-                            "preprocessing_conflict",
-                            neighbours(sub.idx),
-                            None,
-                            f"termbase replaced protected term(s): {names}",
-                        )
-                    )
             file_logger.debug(
                 "Sending batch %d/%d to AI (lang=%s):\n%s",
                 bi,

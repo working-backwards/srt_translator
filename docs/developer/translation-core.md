@@ -33,9 +33,10 @@ translate_file()
 ## DNT placeholders & termbase
 
 - The translator receives one language's flat termbase `{source: target}` (from `config.termbase.get(lang_code, {})`). A nested `{language: {source: target}}` mapping raises `TypeError` (`ensure_flat_termbase`).
-- Pre-translation, per subtitle: termbase find-and-replace (case-insensitive, whole word, longest first; a match inside a longer DNT term occurrence is skipped), then DNT placeholder application (`__DNT_TERM_n__`, exact case).
-- Prompt: the TERMINOLOGY glossary (`build_termbase_block`) lists termbase entries still present in at least one subtitle of the batch after substitution, matched per subtitle, exact phrase only, plus optional `s`/`es` endings when the detected source language is English (`_is_english_code(self.source_lang)`). Otherwise it is "(none)". The plain-string fallback prompt receives the same glossary.
-- Post-translation: DNT placeholders are restored. Termbase substitutions are not re-applied to the output; substitution is model input, not output enforcement.
+- Pre-translation, per subtitle: DNT placeholder application (`__DNT_TERM_n__`, exact case), then spelling normalisation of keep-as-is termbase entries (target equals source ignoring case, in any source language; "weekly business review" -> "Weekly Business Review"). No other termbase entry changes the source text: writing target-language terms into the source subtitle ("the seleção de produtos of items") left the model a mixed sentence it copied word for word. Without the normalisation, gpt-4o-mini translated lowercase "weekly business review" in about 16 of 70 pt-BR cues despite the glossary.
+- Prompt: the TERMINOLOGY glossary (`build_termbase_block`) lists termbase entries present in at least one subtitle of the batch (after DNT placeholders, so an entry inside a protected phrase is not listed), matched per subtitle, exact phrase only, plus optional `s`/`es` endings when the detected source language is English (`_is_english_code(self.source_lang)`). Otherwise it is "(none)". The plain-string fallback prompt receives the same glossary.
+- `TermHandler` logs a warning for a termbase entry that contains or equals a DNT term: the DNT term wins and the entry is never listed.
+- Post-translation: DNT placeholders are restored. The termbase is guidance in the prompt, not output enforcement.
 - Pair-retry (in-batch) always uses **placeholder-applied** source strings.
 
 ---

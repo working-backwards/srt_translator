@@ -12,7 +12,6 @@ from srt_translator.core.translator.integrity import (
     describe_findings,
     normalize_markers,
     parse_reply,
-    preprocessing_conflicts,
     remove_unsupported,
     restore_supported,
 )
@@ -145,11 +144,6 @@ def test_restore_supported_restores_only_source_supported_markers():
     text = f"{M0} y __DNT_TERM_5__ z __DNT_TERM_9__"
     out = restore_supported(text, {"0"}, {"0": "Acme", "5": "Zeta"})
     assert out == "Acme y __DNT_TERM_5__ z __DNT_TERM_9__"
-
-
-def test_preprocessing_conflicts_detects_a_term_consumed_by_the_termbase():
-    assert preprocessing_conflicts(f"the book {M0}", "the book Understanding 波动") == ["0"]
-    assert preprocessing_conflicts(f"a {M0}", f"a {M0}") == []
 
 
 def test_describe_findings_names_items_by_request_id():
