@@ -45,6 +45,26 @@ def test_selection_is_left_in_english_for_the_model_to_inflect() -> None:
     assert build_termbase_block(tb, [prepared]) == "- selection → seleção de produtos"
 
 
+def test_keep_in_english_entry_normalises_spelling_only() -> None:
+    tb = {
+        "weekly business review": "Weekly Business Review",
+        "weekly business reviews": "Weekly Business Reviews",
+        "selection": "seleção de produtos",
+    }
+    th = TermHandler(dnt_terms=["WBR App"], termbase=tb)
+    assert (
+        th.apply_all("Our weekly business reviews and the weekly business review selection, in the WBR App.")
+        == "Our Weekly Business Reviews and the Weekly Business Review selection, in the __DNT_TERM_0__."
+    )
+
+
+def test_keep_in_english_entry_never_touches_a_protected_phrase() -> None:
+    th = TermHandler(
+        dnt_terms=["the weekly business review app"], termbase={"weekly business review": "Weekly Business Review"}
+    )
+    assert th.apply_all("Open the weekly business review app.") == "Open __DNT_TERM_0__."
+
+
 def test_termbase_entry_overlapping_a_protected_term_is_logged(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         th = TermHandler(dnt_terms=["Acme"], termbase={"Acme Cloud Services": "艾克米云服务", "deck": "汇报材料"})

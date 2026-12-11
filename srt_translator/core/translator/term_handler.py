@@ -72,7 +72,7 @@ class TermHandler:
       reference). The termbase never changes the source text: it reaches the model only
       through the prompt glossary (translator.build_termbase_block).
     - apply_all(): replaces DNT terms with placeholders (term -> __DNT_TERM_i__) before
-      translation.
+      translation, then normalises the spelling of keep-in-English entries.
     - restore_all(): restores DNT placeholders after translation.
     - Exposes `placeholder_regex` so other modules (integrity checks/logs) can detect them.
     """
@@ -88,6 +88,14 @@ class TermHandler:
         self.lang_code = (lang_code or "").lower()
         # One language's entries: {source_term: target_term}
         self.termbase: dict[str, str] = ensure_flat_termbase(termbase)
+        # Keep-in-English entries (target = source, ignoring case) are the one kind the source
+        # may carry: their spelling is normalised ("weekly business review" -> "Weekly Business
+        # Review") so the model sees a name. Every other entry is a glossary hint only.
+        self.keep_patterns: list[tuple[re.Pattern, str]] = [
+            (re.compile(rf"(?<!\w){re.escape(source.strip())}(?!\w)", re.IGNORECASE), target.strip())
+            for source, target in sorted(self.termbase.items(), key=lambda x: len(x[0]), reverse=True)
+            if source.strip() and source.strip().casefold() == target.strip().casefold()
+        ]
 
         # Build stable placeholder map once per file/language
 
@@ -194,8 +202,15 @@ class TermHandler:
         term into the English ("the seleção de produtos of items", "teams Mergulhar fundo
         to understand") left the model a mixed sentence it could not inflect or reorder.
         The model gets the entries as a glossary in the prompt instead.
+
+        The one exception is a keep-in-English entry (its target is the source term, ignoring
+        case): its spelling is normalised after the DNT step, so "weekly business review"
+        reaches the model as the name "Weekly Business Review". The text stays English.
         """
-        return self.apply_dnt_placeholders(text)
+        out = self.apply_dnt_placeholders(text)
+        for pat, spelling in self.keep_patterns:
+            out = pat.sub(spelling, out)
+        return out
 
     def restore_all(self, text: str) -> str:
         """Restore DNT placeholders in translated text."""
