@@ -16,9 +16,9 @@ from srt_translator.prompts.translation import build_single_string_fallback_prom
 # --- TermHandler restore ---------------------------------------------------------------
 
 
-def test_restore_all_restores_dnt_and_leaves_english_terms_alone() -> None:
+def test_apply_all_never_writes_termbase_targets_into_the_source() -> None:
     th = TermHandler(dnt_terms=["FastTrack"], termbase={"share price": "股价"})
-    assert th.apply_all("FastTrack and share price") == "__DNT_TERM_0__ and 股价"
+    assert th.apply_all("FastTrack and share price") == "__DNT_TERM_0__ and share price"
     # A model reply that still contains an English termbase key is left as-is.
     assert th.restore_all("__DNT_TERM_0__ share price") == "FastTrack share price"
 
@@ -28,14 +28,29 @@ def test_termbase_does_not_rewrite_inside_a_longer_protected_term() -> None:
     assert th.apply_all("His book, Understanding Variation, explains it.") == "His book, __DNT_TERM_0__, explains it."
 
 
-def test_termbase_still_applies_outside_a_protected_term_in_the_same_cue() -> None:
-    th = TermHandler(dnt_terms=["Understanding Variation"], termbase={"variation": "波动"})
-    assert th.apply_all("Reduce variation, as Understanding Variation says.") == "Reduce 波动, as __DNT_TERM_0__ says."
+def test_term_outside_a_protected_term_reaches_the_glossary_not_the_text() -> None:
+    tb = {"variation": "波动"}
+    th = TermHandler(dnt_terms=["Understanding Variation"], termbase=tb)
+    prepared = th.apply_all("Reduce variation, as Understanding Variation says.")
+    assert prepared == "Reduce variation, as __DNT_TERM_0__ says."
+    assert build_termbase_block(tb, [prepared]) == "- variation → 波动"
 
 
-def test_termbase_key_that_contains_a_protected_term_still_wins() -> None:
-    th = TermHandler(dnt_terms=["Acme"], termbase={"Acme Cloud Services": "艾克米云服务"})
-    assert th.apply_all("We use Acme Cloud Services and Acme.") == "We use 艾克米云服务 and __DNT_TERM_0__."
+def test_selection_is_left_in_english_for_the_model_to_inflect() -> None:
+    # The swap used to send "the seleção de produtos of items", which the model kept
+    # word for word ("a seleção de produtos de itens").
+    tb = {"selection": "seleção de produtos"}
+    prepared = TermHandler(dnt_terms=[], termbase=tb).apply_all("Expanding the selection of items")
+    assert prepared == "Expanding the selection of items"
+    assert build_termbase_block(tb, [prepared]) == "- selection → seleção de produtos"
+
+
+def test_termbase_entry_overlapping_a_protected_term_is_logged(caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        th = TermHandler(dnt_terms=["Acme"], termbase={"Acme Cloud Services": "艾克米云服务", "deck": "汇报材料"})
+    assert th.apply_all("We use Acme Cloud Services.") == "We use __DNT_TERM_0__ Cloud Services."
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "Acme Cloud Services" in warnings[0] and "Acme" in warnings[0]
 
 
 def test_restore_termbase_is_gone() -> None:
@@ -80,9 +95,10 @@ def test_term_handler_rejects_nested_proxy() -> None:
         TermHandler(dnt_terms=[], termbase=MappingProxyType({"zh-Hans": MappingProxyType({"a": "b"})}))
 
 
-def test_term_handler_flat_proxy_replaces_whole_words_case_insensitively() -> None:
+def test_term_handler_accepts_flat_proxy_and_leaves_text_alone() -> None:
     th = TermHandler(dnt_terms=[], termbase=MappingProxyType({"share price": "股价"}))
-    assert th.apply_all("The Share Price fell.") == "The 股价 fell."
+    assert th.termbase == {"share price": "股价"}
+    assert th.apply_all("The Share Price fell.") == "The Share Price fell."
 
 
 def _mk_translator(termbase, source_lang: str | None = None) -> SRTTranslator:
@@ -154,11 +170,11 @@ def test_glossary_unknown_source_gets_no_plural_rule() -> None:
     assert build_termbase_block(FC, ["Two fulfillment centers."]) == "(none)"
 
 
-def test_possessive_is_substituted_before_the_glossary_sees_it() -> None:
+def test_possessives_reach_the_glossary() -> None:
     th = TermHandler(dnt_terms=[], termbase=FC)
     singular = [th.apply_all("The fulfillment center's dock.")]
-    assert singular == ["The 订单履约中心's dock."]
-    assert build_termbase_block(FC, singular, english_source=True) == "(none)"
+    assert singular == ["The fulfillment center's dock."]
+    assert build_termbase_block(FC, singular, english_source=True) == "- fulfillment center → 订单履约中心"
     plural = [th.apply_all("The fulfillment centers' docks.")]
     assert build_termbase_block(FC, plural, english_source=True) == "- fulfillment center → 订单履约中心"
 

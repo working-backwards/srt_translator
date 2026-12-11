@@ -22,10 +22,9 @@ SRT = (
     "2\n00:00:03,500 --> 00:00:06,000\nThe Launch Review starts at nine.\n\n"
 )
 
-# "fulfillment centers" (plural) is NOT handled by the whole-word find-and-replace, so it
-# should be hinted. zh-Hans "Launch Review" IS replaced, so it must not be repeated.
-# pt-BR "Launch Review" maps to itself (keep in English): find-and-replace can't enforce
-# that, so it should be hinted.
+# The termbase never changes the subtitles: every relevant entry is listed in the glossary,
+# including "fulfillment centers" (plural, English source) and pt-BR's identity entry
+# "Launch Review" (keep in English).
 TERMBASE = {
     "zh-Hans": {"fulfillment center": "订单履约中心", "Launch Review": "发布评审"},
     "pt-BR": {"fulfillment center": "centro de distribuição", "Launch Review": "Launch Review"},
@@ -97,7 +96,8 @@ def test_each_language_prompt_lists_only_its_own_relevant_entries(tmp_path: Path
     assert zh and pt, "expected translation calls for both languages"
 
     assert "- fulfillment center → 订单履约中心" in zh
-    assert "Launch Review →" not in zh  # already substituted, not repeated
+    assert "- Launch Review → 发布评审" in zh
+    assert "The Launch Review starts at nine." in zh  # source text not rewritten
 
     assert "- fulfillment center → centro de distribuição" in pt
     assert "- Launch Review → Launch Review" in pt  # identity entry hinted

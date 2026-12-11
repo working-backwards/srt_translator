@@ -15,8 +15,8 @@ This page documents the **actual** end-to-end pipeline the app runs **today** us
             │
             ▼
   1b) Terminology (per subtitle)
-     - Termbase find-and-replace, then DNT placeholders
-     - Prompt glossary: termbase entries still present, else "(none)"
+     - DNT placeholders (the termbase never changes the subtitle text)
+     - Prompt glossary: termbase entries present in the batch, else "(none)"
             │
             ▼
   2) JSON-Formatted Batch Request

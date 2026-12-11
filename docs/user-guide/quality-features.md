@@ -47,16 +47,15 @@ The SRT Translator includes advanced quality hardening features that automatical
 
 ### 3. Relevant Termbase Glossary
 
-Termbase entries reach the AI in two ways:
+Termbase entries reach the AI as a **glossary in its instructions**: for each batch, the instructions list the termbase entries whose source term appears in one of the batch's subtitles. The subtitles themselves are sent unchanged, so the AI can fit each preferred term into the sentence (articles, plural, word order). It usually follows the glossary but can still reword a term, so this is strong guidance rather than a guarantee. If nothing is relevant, the list reads "(none)".
 
-1. **Find-and-replace, before translation.** Each termbase source term found in a subtitle is replaced with its translation before the subtitle is sent. Matching ignores case and uses whole words. The AI sees the replacement as input and usually keeps it, but can still reword it, so this is strong guidance rather than a guarantee. A possessive ("center's") is replaced too, leaving the apostrophe ending after the translation.
-2. **Glossary hint, in the AI's instructions.** The instructions list the termbase entries whose source term is still present in a subtitle of the batch after step 1. These are mainly plurals of English source terms ("fulfillment centers"), and entries whose translation is the same as the source term, which find-and-replace cannot enforce. Terms already replaced are not repeated. If nothing is relevant, the list reads "(none)".
+Earlier versions also replaced each term inside the source subtitle before sending it. That mixed sentence ("the seleção de produtos of items", "teams Mergulhar fundo to understand") was often copied word for word, so the replacement was removed.
 
 **How the glossary matches**: one subtitle at a time (a term split across two subtitles is not matched); ignoring case; allowing any spacing between words; starting and ending at word boundaries. **For English source subtitles only**, the term may end with `s` or `es`: "processes" matches `process`, "processor" does not. For other source languages, or if the source language wasn't detected, only the exact phrase matches. Irregular plurals and hyphen variants are not matched.
 
 **Benefits**:
 - Small, focused instructions: most batches carry no glossary at all
-- Plurals and keep-in-English entries are hinted instead of ignored
+- Plurals, possessives and keep-in-English entries are all hinted
 
 ## Technical Implementation
 

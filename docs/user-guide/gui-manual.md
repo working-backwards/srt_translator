@@ -378,7 +378,7 @@ The SRT Translator protects each DNT phrase before translation by swapping it fo
 
 A Termbase is your curated glossary mapping each source term to its preferred translations for each target language.
 
-Unlike the DNT list, the Termbase tells the translator how to translate important terms. The app substitutes your preferred translation before translation and hints any remaining matches (such as plurals) in the AI's instructions, which keeps terminology consistent across your videos.
+Unlike the DNT list, the Termbase tells the translator how to translate important terms. The app lists the relevant entries (including plurals) in the AI's instructions for each batch of subtitles, which keeps terminology consistent across your videos. The subtitle text itself is not changed, so the AI can fit each term into the sentence.
 
 **Example Termbase:**
 
@@ -411,7 +411,7 @@ Subtitles have timecodes, line-length constraints, and reading-speed limits. Tha
 3. **Subtitle-based processing** — We now translate each subtitle individually while maintaining perfect timing alignment. This provides better context for accurate translation while maintaining exact timing.
    - **GUI users:** Subtitle processing is automatic and optimized
    - **CLI (expert) users:** Can configure error policies and concurrency settings
-4. **Translate with instructions** — Termbase terms are substituted and DNT phrases are protected as placeholders; the AI receives the subtitles, a short glossary of any remaining relevant termbase entries, and subtitle-specific constraints
+4. **Translate with instructions** — DNT phrases are protected as placeholders; the AI receives the subtitles, a short glossary of the relevant termbase entries, and subtitle-specific constraints
 5. **Reassemble & retime** — We map translated text back to subtitles, allowing minimal merge/split, then snap results to your original timecodes
 6. **Quality passes** — After translation, we:
    - Search for DNT terms and ensure they are present in the correct sentence order
@@ -546,11 +546,11 @@ The application now uses subtitle-based processing that preserves exact timing. 
 
 ### Some terms should have stayed in English.
 
-Add those exact phrases to the DNT Terms list and run the translation again. The translator will keep those phrases as written. Matching is exact, including capitalization. If a word inside the phrase also has a termbase entry, remove or adjust that entry, because it is applied first and can break the phrase.
+Add those exact phrases to the DNT Terms list and run the translation again. The translator will keep those phrases as written. Matching is exact, including capitalization. A termbase entry for a word inside the phrase cannot break it: the DNT list always wins.
 
 ### A business term needs a specific translation.
 
-Add the term and its preferred translation to your termbase for that language. Then translate again. The app substitutes your preference wherever the exact term appears in a subtitle. If the source language was detected as English (the app detects it when you click **Regenerate**), plurals of the term are also hinted to the AI. A term split across two subtitles is not matched.
+Add the term and its preferred translation to your termbase for that language. Then translate again. The app lists your preference in the AI's instructions whenever the exact term appears in a subtitle. If the source language was detected as English (the app detects it when you click **Regenerate**), plurals of the term are also hinted to the AI. A term split across two subtitles is not matched.
 
 ### I get an error about "batch in progress."
 

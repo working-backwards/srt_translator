@@ -244,16 +244,18 @@ def test_termbase_term_inside_a_protected_term_leaves_it_protected(tmp_path):
     assert "Lee Understanding Variation hoy." in out.read_text(encoding="utf-8")
 
 
-def test_termbase_entry_identical_to_a_protected_term_is_flagged(tmp_path):
+def test_termbase_entry_identical_to_a_protected_term_keeps_the_name(tmp_path):
+    # The termbase never rewrites the source, so a protected name stays protected.
     srt = "1\n00:00:01,000 --> 00:00:02,000\nUse ACME today.\n"
-    outcome, _, _ = run_file(
+    outcome, out, _ = run_file(
         tmp_path,
-        [reply("Usa 艾克米 hoy.")],
+        [reply(f"Usa {M} hoy.")],
         dnt=("ACME",),
         termbase={"ACME": "艾克米"},
         srt=srt,
     )
-    assert [(i.cue_id, i.reason) for i in outcome.review_items] == [(1, "preprocessing_conflict")]
+    assert outcome.status == "clean" and outcome.review_items == []
+    assert "Usa ACME hoy." in out.read_text(encoding="utf-8")
 
 
 def _flaky_client(steps: list):
