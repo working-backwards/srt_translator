@@ -24,7 +24,7 @@ SRT = (
 
 # The termbase never changes the subtitles: every relevant entry is listed in the glossary,
 # including "fulfillment centers" (plural, English source) and pt-BR's identity entry
-# "Launch Review" (keep in English).
+# "Launch Review" (keep as is).
 TERMBASE = {
     "zh-Hans": {"fulfillment center": "订单履约中心", "Launch Review": "发布评审"},
     "pt-BR": {"fulfillment center": "centro de distribuição", "Launch Review": "Launch Review"},

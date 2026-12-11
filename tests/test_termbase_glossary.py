@@ -36,7 +36,7 @@ def test_term_outside_a_protected_term_reaches_the_glossary_not_the_text() -> No
     assert build_termbase_block(tb, [prepared]) == "- variation → 波动"
 
 
-def test_selection_is_left_in_english_for_the_model_to_inflect() -> None:
+def test_selection_is_left_in_the_source_for_the_model_to_inflect() -> None:
     # The swap used to send "the seleção de produtos of items", which the model kept
     # word for word ("a seleção de produtos de itens").
     tb = {"selection": "seleção de produtos"}
@@ -45,7 +45,7 @@ def test_selection_is_left_in_english_for_the_model_to_inflect() -> None:
     assert build_termbase_block(tb, [prepared]) == "- selection → seleção de produtos"
 
 
-def test_keep_in_english_entry_normalises_spelling_only() -> None:
+def test_keep_as_is_entry_normalises_spelling_only() -> None:
     tb = {
         "weekly business review": "Weekly Business Review",
         "weekly business reviews": "Weekly Business Reviews",
@@ -58,7 +58,16 @@ def test_keep_in_english_entry_normalises_spelling_only() -> None:
     )
 
 
-def test_keep_in_english_entry_never_touches_a_protected_phrase() -> None:
+def test_keep_as_is_entry_works_for_a_non_english_source() -> None:
+    tb = {"revue d'affaires hebdomadaire": "Revue d'Affaires Hebdomadaire", "sélection": "选品"}
+    th = TermHandler(dnt_terms=[], termbase=tb, lang_code="zh-Hans")
+    assert (
+        th.apply_all("La revue d'affaires hebdomadaire mesure la sélection.")
+        == "La Revue d'Affaires Hebdomadaire mesure la sélection."
+    )
+
+
+def test_keep_as_is_entry_never_touches_a_protected_phrase() -> None:
     th = TermHandler(
         dnt_terms=["the weekly business review app"], termbase={"weekly business review": "Weekly Business Review"}
     )

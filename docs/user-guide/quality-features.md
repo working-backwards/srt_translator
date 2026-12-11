@@ -55,7 +55,7 @@ Earlier versions also replaced each term inside the source subtitle before sendi
 
 **Benefits**:
 - Small, focused instructions: most batches carry no glossary at all
-- Plurals, possessives and keep-in-English entries are all hinted
+- Plurals (English sources), possessives and keep-as-is entries are all hinted
 
 ## Technical Implementation
 
